@@ -2703,6 +2703,11 @@ pod's console `lan-tls` or the web app's pod Settings.
 | Flag       | Default | Purpose                                                   |
 |------------|---------|-----------------------------------------------------------|
 | `--sha256` | (none)  | Only trust a certificate with this SHA-256.               |
+| `--keep-old` | `false` | Keep the current pin and add the certificate as a second one (`sha256_next`), for a rotation in advance. It becomes the pin when the pod presents it. With `--sha256` the pod need not present it yet. |
+
+A pin also records the highest TLS version the pod has used (`tls`: `1.3`). After that, a
+connection to the pod with an older version fails; `lan-tls forget` clears it if the pod was set
+back to older firmware on purpose.
 
 ### `benchpod lan-tls forget`
 
