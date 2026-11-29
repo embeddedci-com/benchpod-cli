@@ -222,8 +222,8 @@ func (c *Client) dialAndSend(ctx context.Context, req map[string]any) (net.Conn,
 		return nil, nil, fmt.Errorf("pod address is empty; run `benchpod set-connection <addr>` first")
 	}
 
-	if err := c.probePodAPI(ctx, req); err != nil {
-		return nil, nil, err
+	if v, known := c.probeVerdict(req); known && v != nil {
+		return nil, nil, v
 	}
 	budget := c.DialTimeout
 	if budget <= 0 {
@@ -235,6 +235,18 @@ func (c *Client) dialAndSend(ctx context.Context, req map[string]any) (net.Conn,
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
+	}
+	reader := bufio.NewReader(conn)
+	// The API level check (clientapi.go) rides on this connection instead of a connection of its
+	// own: one handshake for the check and the command.
+	if v, known := c.probeVerdict(req); !known {
+		if err := c.probeOn(ctx, conn, reader, req); err != nil {
+			conn.Close()
+			return nil, nil, err
+		}
+	} else if v != nil {
+		conn.Close()
+		return nil, nil, v
 	}
 
 	line, err := json.Marshal(c.tagRequest(req))
@@ -248,7 +260,7 @@ func (c *Client) dialAndSend(ctx context.Context, req map[string]any) (net.Conn,
 		return nil, nil, fmt.Errorf("send request: %w", err)
 	}
 
-	return conn, bufio.NewReader(conn), nil
+	return conn, reader, nil
 }
 
 // dialWithRetry repeatedly attempts to connect to addr, giving each attempt at
