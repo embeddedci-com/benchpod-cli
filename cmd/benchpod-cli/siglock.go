@@ -41,6 +41,8 @@ type sigLockKey struct {
 	Kind    string `json:"kind"`
 	KeyID   string `json:"key_id"`
 	Revoked bool   `json:"revoked"`
+	// InLoader: the boot loader trusts the key too (nil: no loader below the firmware, or an older firmware).
+	InLoader *bool `json:"in_loader"`
 }
 
 type sigLockReply struct {
@@ -48,6 +50,7 @@ type sigLockReply struct {
 	Keys              []sigLockKey `json:"keys"`
 	RevokedReleaseKey []string     `json:"revoked_release_keys"`
 	Warning           string       `json:"warning"`
+	LoaderVersion     *int         `json:"loader_version"`
 }
 
 func newSigLockCmd(g *globalFlags) *cobra.Command {
@@ -179,14 +182,36 @@ func sigPolicyText(p string) string {
 
 func printSigLockKeys(out io.Writer, rep sigLockReply) {
 	if len(rep.Keys) > 0 {
-		fmt.Fprintf(out, "%-12s %-18s %s\n", "KIND", "KEY ID", "STATE")
+		withLoader := false
+		for _, k := range rep.Keys {
+			withLoader = withLoader || k.InLoader != nil
+		}
+		if withLoader {
+			fmt.Fprintf(out, "%-12s %-18s %-9s %s\n", "KIND", "KEY ID", "STATE", "IN LOADER")
+		} else {
+			fmt.Fprintf(out, "%-12s %-18s %s\n", "KIND", "KEY ID", "STATE")
+		}
 		for _, k := range rep.Keys {
 			state := "trusted"
 			if k.Revoked {
 				state = "revoked"
 			}
-			fmt.Fprintf(out, "%-12s %-18s %s\n", k.Kind, k.KeyID, state)
+			if !withLoader {
+				fmt.Fprintf(out, "%-12s %-18s %s\n", k.Kind, k.KeyID, state)
+				continue
+			}
+			in := "n/a"
+			if k.InLoader != nil {
+				in = "no"
+				if *k.InLoader {
+					in = "yes"
+				}
+			}
+			fmt.Fprintf(out, "%-12s %-18s %-9s %s\n", k.Kind, k.KeyID, state, in)
 		}
+	}
+	if rep.LoaderVersion != nil {
+		fmt.Fprintf(out, "Boot loader version: %d (a key not in the loader needs `benchpod loader-update`)\n", *rep.LoaderVersion)
 	}
 	if len(rep.RevokedReleaseKey) > 0 {
 		fmt.Fprintf(out, "Revoked lms-release keys: %s\n", strings.Join(rep.RevokedReleaseKey, ", "))

@@ -2855,6 +2855,33 @@ benchpod sig-lock --require-pq
 benchpod sig-lock --revoke 21c9791a92a93dd1 --kind lms --yes
 ```
 
+### `benchpod loader-update`
+
+Replace the pod's boot loader with the one in the running firmware's release (firmware with the
+`loader_update` feature). An update over the air installs only the firmware; this brings a loader
+with new signing keys or fixes onto the pod without USB DFU. `benchpod sig-lock` shows per key
+whether the loader trusts it. The new loader runs from the next reset.
+
+With `--check` it only asks the pod: `would-update`, `same`, or why not (with a reason). Without
+it, it runs the check, shows the result, and asks you to type `update-loader`. If the pod already
+has this release's loader, nothing is written. Without a terminal the command refuses unless you
+pass `--yes`.
+
+The write takes about 0.1 s. A power cut during it leaves the pod without a working loader; it
+then needs BOOT0 and USB DFU (`benchpod flash-self`). Keep the pod powered. Works over USB, a
+paired LAN computer and `embeddedci:<name>` (an organization owner or admin).
+
+| Flag      | Default | Purpose                                      |
+|-----------|---------|----------------------------------------------|
+| `--check` |         | Only check, do not write.                    |
+| `--yes`   |         | Do not ask for the confirm word (for scripts). |
+
+```bash
+benchpod loader-update --check
+benchpod loader-update
+benchpod loader-update --yes
+```
+
 ### `benchpod identity`
 
 Show the pod's device identity (USB). See
