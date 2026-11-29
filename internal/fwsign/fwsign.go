@@ -19,6 +19,11 @@
 //	54  2 fw_info min_flash_kb (firmware only)
 //	56  8 key_id: first 8 bytes of SHA-512(public key)
 //	64 64 Ed25519 signature over Context || bytes 0..63
+//
+// Format 2 ("<asset>.sig2", 1,588 bytes) is the 128 bytes above with format = 2, followed by the
+// post-quantum part (an LMS key id and signature, PQTailLen bytes). The pod checks both
+// signatures; this package checks the Ed25519 head only and carries the rest along. An upload
+// sends the head in ota_begin's sig and the post-quantum part as data right after the image.
 package fwsign
 
 import (
@@ -35,12 +40,19 @@ import (
 	"strings"
 )
 
-// ManifestLen is the size of a .sig file.
+// ManifestLen is the size of a .sig file, and of the head of a .sig2.
 const ManifestLen = 128
+
+// PQTailLen is the post-quantum part of a format 2 manifest (.sig2), after its 128-byte head.
+const PQTailLen = 1460
+
+// Manifest2Len is the size of a .sig2 file.
+const Manifest2Len = ManifestLen + PQTailLen
 
 const (
 	signedLen = 64
-	format    = 1
+	format1   = 1
+	format2   = 2
 	magic     = "BPSG"
 )
 
@@ -103,7 +115,14 @@ type Manifest struct {
 	MinFlashKB uint16
 	KeyID      [8]byte
 	Signature  [64]byte
-	Raw        []byte // the 128 bytes as read
+	Format     uint16 // 1 (.sig) or 2 (.sig2)
+	Raw        []byte // the 128-byte head as read: what ota_begin's sig carries
+	PQTail     []byte // format 2: the post-quantum part (PQTailLen bytes), sent after the image
+}
+
+// Bytes is the whole manifest as published: the head, plus the post-quantum part for format 2.
+func (m Manifest) Bytes() []byte {
+	return append(append([]byte(nil), m.Raw...), m.PQTail...)
 }
 
 // ReleaseString is the release as "X.Y.Z".
@@ -117,17 +136,23 @@ func UnpackVersion(v uint32) string {
 	return fmt.Sprintf("%d.%d.%d", v>>16, (v>>8)&0xFF, v&0xFF)
 }
 
-// Parse reads a manifest. It checks the length, magic, format and target number only.
+// Parse reads a manifest: a 128-byte format 1 .sig or a 1,588-byte format 2 .sig2. It checks
+// the length, magic, format and target number only.
 func Parse(sig []byte) (Manifest, error) {
 	var m Manifest
-	if len(sig) != ManifestLen {
-		return m, fmt.Errorf("manifest is %d bytes, want %d", len(sig), ManifestLen)
+	if len(sig) != ManifestLen && len(sig) != Manifest2Len {
+		return m, fmt.Errorf("manifest is %d bytes, want %d or %d", len(sig), ManifestLen, Manifest2Len)
 	}
 	if string(sig[:4]) != magic {
 		return m, errors.New("bad magic")
 	}
-	if f := binary.LittleEndian.Uint16(sig[4:]); f != format {
-		return m, fmt.Errorf("unknown format %d", f)
+	m.Format = binary.LittleEndian.Uint16(sig[4:])
+	switch {
+	case m.Format == format1 && len(sig) == ManifestLen, m.Format == format2 && len(sig) == Manifest2Len:
+	case m.Format == format1 || m.Format == format2:
+		return m, fmt.Errorf("format %d manifest is %d bytes", m.Format, len(sig))
+	default:
+		return m, fmt.Errorf("unknown format %d", m.Format)
 	}
 	m.Target = sig[6]
 	if TargetName(m.Target) == "" {
@@ -141,8 +166,11 @@ func Parse(sig []byte) (Manifest, error) {
 	m.Layout = binary.LittleEndian.Uint16(sig[52:])
 	m.MinFlashKB = binary.LittleEndian.Uint16(sig[54:])
 	copy(m.KeyID[:], sig[56:64])
-	copy(m.Signature[:], sig[64:])
-	m.Raw = append([]byte(nil), sig...)
+	copy(m.Signature[:], sig[64:ManifestLen])
+	m.Raw = append([]byte(nil), sig[:ManifestLen]...)
+	if m.Format == format2 {
+		m.PQTail = append([]byte(nil), sig[ManifestLen:]...)
+	}
 	return m, nil
 }
 
@@ -187,7 +215,7 @@ func Verify(sig, image []byte, target uint8, keys []Key) (result, keyName string
 		return ResultUnknownKey, "", m
 	}
 	msg := append([]byte(Context), sig[:signedLen]...)
-	if !ed25519.Verify(key.Public, msg, sig[signedLen:]) {
+	if !ed25519.Verify(key.Public, msg, sig[signedLen:ManifestLen]) {
 		return ResultSignature, "", m
 	}
 	if parsed.Target != target {
@@ -287,6 +315,9 @@ func (r Report) Detail() string {
 	}
 	if r.Manifest.Release != 0 {
 		key += ", release " + r.Manifest.ReleaseString()
+	}
+	if r.Manifest.Format == format2 {
+		key += ", format 2: the pod checks its post-quantum part"
 	}
 	return key
 }

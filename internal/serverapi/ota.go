@@ -20,6 +20,10 @@ type rawBody struct {
 // OTASignatureHeader carries an uploaded image's signed manifest (its .sig file), base64url.
 const OTASignatureHeader = "X-BenchPod-Signature"
 
+// OTASignature2Header carries the image's format 2 manifest (its .sig2 file, Ed25519 + LMS),
+// base64url. The server sends it to a pod that takes format 2 and the .sig to any other.
+const OTASignature2Header = "X-BenchPod-Signature2"
+
 // OTA job phases (GET /api/benchpod/devices/{id}/ota). Streaming, verifying and committing are
 // live; the rest are terminal.
 const (
@@ -71,11 +75,12 @@ func (j *OTAJob) Terminal() bool {
 // optional signed manifest), or a published Release by tag, which the server downloads, checks and
 // installs with the blobs that go with it.
 type OTARequest struct {
-	Image     []byte
-	Signature []byte // the image's .sig manifest; nil when it has none
-	Release   string // a published release tag, in place of Image
-	Target    string // "" (firmware), or a blob slot for an uploaded Image: gw0, gw1, gw2, esp, bridge
-	DryRun    bool   // stage and verify only (?commit=false)
+	Image      []byte
+	Signature  []byte // the image's .sig manifest; nil when it has none
+	Signature2 []byte // the image's .sig2 manifest (format 2); nil when it has none
+	Release    string // a published release tag, in place of Image
+	Target     string // "" (firmware), or a blob slot for an uploaded Image: gw0, gw1, gw2, esp, bridge
+	DryRun     bool   // stage and verify only (?commit=false)
 }
 
 // otaUploadTimeout bounds the upload request: the server reads the whole image (or downloads the
@@ -101,8 +106,12 @@ func (c *Client) StartOTA(ctx context.Context, credential, deviceID string, req 
 		q.Set("release", strings.TrimSpace(req.Release))
 	case len(req.Image) > 0:
 		raw := rawBody{data: req.Image, contentType: "application/octet-stream"}
+		raw.headers = map[string]string{}
 		if len(req.Signature) > 0 {
-			raw.headers = map[string]string{OTASignatureHeader: base64.RawURLEncoding.EncodeToString(req.Signature)}
+			raw.headers[OTASignatureHeader] = base64.RawURLEncoding.EncodeToString(req.Signature)
+		}
+		if len(req.Signature2) > 0 {
+			raw.headers[OTASignature2Header] = base64.RawURLEncoding.EncodeToString(req.Signature2)
 		}
 		body = raw
 		if req.Target != "" {
