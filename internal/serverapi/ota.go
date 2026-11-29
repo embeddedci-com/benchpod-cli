@@ -20,7 +20,7 @@ type rawBody struct {
 // OTASignatureHeader carries an uploaded image's signed manifest (its .sig file), base64url.
 const OTASignatureHeader = "X-BenchPod-Signature"
 
-// OTASignature2Header carries the image's format 2 manifest (its .sig2 file, Ed25519 + LMS),
+// OTASignature2Header carries the image's format 2 manifest (its .sig2 file, Ed25519 + HSS),
 // base64url. The server sends it to a pod that takes format 2 and the .sig to any other.
 const OTASignature2Header = "X-BenchPod-Signature2"
 
