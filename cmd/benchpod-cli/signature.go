@@ -110,6 +110,23 @@ func checkFirmwareSig2(ctx context.Context, location, file string) []byte {
 	return r.Manifest.Bytes()
 }
 
+// errSig2Only is the refusal for an image that has only a .sig2 going to a pod that takes only
+// format 1: the .sig2 cannot go (its format field is under the signature), and dropping it would
+// install the image unsigned.
+func errSig2Only(name string) error {
+	return fmt.Errorf("%s has a .sig2 but no .sig, and this pod's firmware takes only the .sig (format 1 signatures): "+
+		"put %s.sig next to it, or update the pod's firmware to one that takes .sig2 first", name, name)
+}
+
+// hasOnlySig2 says whether name in src has a .sig2 and no .sig.
+func hasOnlySig2(ctx context.Context, src blobSource, name string) bool {
+	if sig, _ := readSigFile(ctx, src, name+".sig"); sig != nil {
+		return false
+	}
+	sig2, _ := readSigFile(ctx, src, name+".sig2")
+	return sig2 != nil
+}
+
 // splitManifest is a manifest for ota_begin's sig (the 128-byte head; nil when there is none)
 // and, for format 2, the post-quantum part that follows the image in the data stream.
 func splitManifest(manifest []byte) (head, tail []byte) {

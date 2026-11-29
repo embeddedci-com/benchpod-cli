@@ -231,6 +231,9 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 			return done, err
 		}
 		manifest := checkBlobSignature(ctx, src, e, data, format2) // report only
+		if manifest == nil && !format2 && hasOnlySig2(ctx, src, e.File) {
+			return done, errSig2Only(e.File)
+		}
 		fmt.Fprintf(os.Stderr, "blobs: installing %s (%d KB) through %s...\n", e.Name, (e.Size+1023)/1024, console.Via())
 		last := -1
 		start := time.Now()

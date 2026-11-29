@@ -223,3 +223,52 @@ func TestFlashSelfCloudSendsBothSignatures(t *testing.T) {
 		t.Errorf("headers: sig %d chars, sig2 %d chars", len(o.sig), len(o.sig2))
 	}
 }
+
+// An image with only a .sig2, going to a pod that takes only format 1, is refused: nothing is sent.
+func TestFlashSelfNetworkSig2OnlyToOldPodRefused(t *testing.T) {
+	file, _, _, _ := sig2Firmware(t, true)
+	if err := os.Remove(file + ".sig"); err != nil {
+		t.Fatal(err)
+	}
+	pod := &fwNetPod{t: t, version: "4.0.8", flashKB: 2048, featuresRev: 23}
+	out, err := runNetworkFlash(t, pod, file)
+	if err == nil || !strings.Contains(err.Error(), "has a .sig2 but no .sig") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if strings.Contains(pod.cmds(), "ota_begin") {
+		t.Errorf("an upload started: %s", pod.cmds())
+	}
+}
+
+// The same pod with only a .sig2 gets it when it takes format 2.
+func TestFlashSelfNetworkSig2OnlyToNewPod(t *testing.T) {
+	file, _, _, sig2 := sig2Firmware(t, true)
+	if err := os.Remove(file + ".sig"); err != nil {
+		t.Fatal(err)
+	}
+	pod := &fwNetPod{t: t, version: "4.0.8", flashKB: 2048, featuresRev: 24}
+	out, err := runNetworkFlash(t, pod, file)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if pod.beginSig != base64.RawURLEncoding.EncodeToString(sig2[:fwsign.ManifestLen]) || len(pod.tail) != fwsign.PQTailLen {
+		t.Errorf("format 2 pod with only a .sig2: sig %q, tail %d", pod.beginSig, len(pod.tail))
+	}
+}
+
+func TestHasOnlySig2(t *testing.T) {
+	dir := t.TempDir()
+	src := blobSource{base: dir}
+	ctx := context.Background()
+	if hasOnlySig2(ctx, src, "blob-gw1.bin") {
+		t.Error("no signatures at all is not .sig2-only")
+	}
+	writeFile(t, filepath.Join(dir, "blob-gw1.bin.sig2"), []byte("x"))
+	if !hasOnlySig2(ctx, src, "blob-gw1.bin") {
+		t.Error(".sig2 alone")
+	}
+	writeFile(t, filepath.Join(dir, "blob-gw1.bin.sig"), []byte("x"))
+	if hasOnlySig2(ctx, src, "blob-gw1.bin") {
+		t.Error("with a .sig too")
+	}
+}

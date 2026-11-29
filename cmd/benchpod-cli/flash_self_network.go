@@ -247,6 +247,8 @@ func runFlashSelfNetwork(g *globalFlags, f *flashSelfFlags, changed func(string)
 		if m2 := checkFirmwareSig2(ctx, location, file); m2 != nil {
 			manifest = m2
 		}
+	} else if src, name := sigSourceOf(location); manifest == nil && hasOnlySig2(ctx, src, name) {
+		return fmt.Errorf("flash-self --network: %w", errSig2Only(name))
 	}
 
 	lan, err = openLAN(ctx, addr)
