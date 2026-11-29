@@ -26,6 +26,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math/rand"
 	"net"
 	"os"
 	"path/filepath"
@@ -130,6 +132,44 @@ func planDial(addr string, mode TLSMode) dialPlan {
 // dial connects to c.Addr as the TLS mode says, within budget. The returned connection is a
 // *tls.Conn or a *net.TCPConn; c.lastTLS records which.
 func (c *Client) dial(ctx context.Context, budget time.Duration) (net.Conn, error) {
+	var err error
+	for attempt := 0; ; attempt++ {
+		var conn net.Conn
+		conn, err = c.dialOnce(ctx, budget)
+		var refused *TLSRefusedError
+		if err == nil || !errors.As(err, &refused) || attempt >= len(tlsRefusedWaits) {
+			return conn, err
+		}
+		// The pod reset the handshake: it is full or low on memory, and a slot may free up.
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(jitter(tlsRefusedWaits[attempt])):
+		}
+	}
+}
+
+// tlsRefusedWaits are the waits before the retries of a handshake the pod reset (200, 400, 800 ms,
+// each spread by +/-25%).
+var tlsRefusedWaits = []time.Duration{200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
+
+func jitter(d time.Duration) time.Duration {
+	return d*3/4 + time.Duration(rand.Int63n(int64(d/2)+1))
+}
+
+// TLSRefusedError: the pod reset the TLS handshake. The pod does this when it already serves its
+// TLS clients (3) or is low on memory (firmware net_server.c).
+type TLSRefusedError struct {
+	Addr string
+	Err  error
+}
+
+func (e *TLSRefusedError) Error() string {
+	return fmt.Sprintf("the pod refused the TLS connection: it already has 3 TLS clients, or is low on memory (%s: %v)", e.Addr, e.Err)
+}
+func (e *TLSRefusedError) Unwrap() error { return e.Err }
+
+func (c *Client) dialOnce(ctx context.Context, budget time.Duration) (net.Conn, error) {
 	p := planDial(strings.TrimSpace(c.Addr), c.TLS)
 	if p.fallback {
 		if _, known := noTLS.Load(p.plainAddr); known && !pinned(p.tlsAddr) {
@@ -176,6 +216,13 @@ func (c *Client) handshake(ctx context.Context, raw net.Conn, addr string) (net.
 		var pm *PinMismatchError
 		if errors.As(err, &pm) {
 			return nil, pm
+		}
+		var dg *TLSDowngradeError
+		if errors.As(err, &dg) {
+			return nil, dg
+		}
+		if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, &TLSRefusedError{Addr: addr, Err: err}
 		}
 		return nil, &dialError{addr: addr, err: fmt.Errorf("TLS handshake: %w", err)}
 	}
@@ -241,7 +288,7 @@ func tlsConfig(addr string, pin bool) (*tls.Config, error) {
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("the pod sent no certificate")
 			}
-			return checkPin(addr, cs.PeerCertificates[0])
+			return checkPin(addr, cs.PeerCertificates[0], cs.Version)
 		}
 	}
 	return cfg, nil
@@ -303,10 +350,84 @@ func short(fp string) string {
 }
 
 // Pin is one known pod.
+//
+// Next is a second certificate the pod may present (sha256_next): a rotation in advance. When the
+// pod presents it, it becomes SHA256. TLS is the highest TLS version seen from the pod ("1.3"):
+// once set, a handshake with a lower version fails (TLSDowngradeError). The SDK writes the same
+// fields in the same file, so fields this CLI does not know are kept as they are.
 type Pin struct {
 	SHA256  string `json:"sha256"`
+	Next    string `json:"sha256_next,omitempty"`
+	TLS     string `json:"tls,omitempty"`
 	Subject string `json:"subject,omitempty"`
 	Added   string `json:"added,omitempty"`
+
+	extra map[string]json.RawMessage
+}
+
+type pinFields Pin // without the methods below
+
+var pinKnown = []string{"sha256", "sha256_next", "tls", "subject", "added"}
+
+func (p *Pin) UnmarshalJSON(b []byte) error {
+	var f pinFields
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	for _, k := range pinKnown {
+		delete(raw, k)
+	}
+	*p = Pin(f)
+	if len(raw) > 0 {
+		p.extra = raw
+	}
+	return nil
+}
+
+func (p Pin) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(pinFields(p))
+	if err != nil || len(p.extra) == 0 {
+		return b, err
+	}
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	for k, v := range p.extra {
+		if _, known := m[k]; !known {
+			m[k] = v
+		}
+	}
+	return json.Marshal(m)
+}
+
+// TLSDowngradeError: the pod once negotiated TLS 1.3 and now answers with an older version.
+type TLSDowngradeError struct {
+	Addr    string
+	Version string
+}
+
+func (e *TLSDowngradeError) Error() string {
+	host, _, _ := net.SplitHostPort(e.Addr)
+	return fmt.Sprintf("the pod at %s negotiated TLS %s, but it has used TLS 1.3 before: refusing the downgrade. "+
+		"If the pod was set back to older firmware on purpose, forget its pin with `benchpod lan-tls forget --connection %s`; "+
+		"otherwise something may be intercepting the connection", e.Addr, e.Version, host)
+}
+
+func tlsVersionName(v uint16) string {
+	switch v {
+	case tls.VersionTLS13:
+		return "1.3"
+	case tls.VersionTLS12:
+		return "1.2"
+	case tls.VersionTLS11:
+		return "1.1"
+	}
+	return fmt.Sprintf("0x%04x", v)
 }
 
 type pinFile struct {
@@ -415,8 +536,38 @@ func SetPinFingerprint(addr, sha, subject string) error {
 	if err != nil {
 		return err
 	}
-	f.Pods[TLSAddr(addr)] = Pin{SHA256: strings.ToLower(sha), Subject: subject, Added: time.Now().UTC().Format(time.RFC3339)}
+	old := f.Pods[TLSAddr(addr)]
+	// The pod is the same: its highest TLS version and the fields of other writers stay.
+	f.Pods[TLSAddr(addr)] = Pin{SHA256: strings.ToLower(sha), Subject: subject, Added: time.Now().UTC().Format(time.RFC3339),
+		TLS: old.TLS, extra: old.extra}
 	forgetSessions()
+	return savePins(f, path)
+}
+
+// SetNextPinFingerprint records sha as the second certificate the pod may present (sha256_next),
+// keeping the current pin. It is for a rotation in advance: once the pod presents it, it becomes
+// the pin. With no pin yet it is an error (use SetPinFingerprint).
+func SetNextPinFingerprint(addr, sha string) error {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if len(sha) != 64 {
+		return fmt.Errorf("%q is not a SHA-256 (64 hex digits)", sha)
+	}
+	pinMu.Lock()
+	defer pinMu.Unlock()
+	f, path, err := loadPins()
+	if err != nil {
+		return err
+	}
+	key := TLSAddr(addr)
+	p, ok := f.Pods[key]
+	if !ok {
+		return fmt.Errorf("no pin for %s yet: trust the pod's current certificate first", key)
+	}
+	if strings.EqualFold(p.SHA256, sha) {
+		return nil
+	}
+	p.Next = sha
+	f.Pods[key] = p
 	return savePins(f, path)
 }
 
@@ -437,8 +588,10 @@ func DeletePin(addr string) (bool, error) {
 	return true, savePins(f, path)
 }
 
-// checkPin: no pin yet records this certificate (trust on first use); a pin must match.
-func checkPin(addr string, cert *x509.Certificate) error {
+// checkPin: no pin yet records this certificate (trust on first use); a pin must match, or the
+// second pin (sha256_next), which then replaces it. A pod that has used TLS 1.3 must not answer
+// with an older version.
+func checkPin(addr string, cert *x509.Certificate, version uint16) error {
 	got := Fingerprint(cert)
 	pinMu.Lock()
 	defer pinMu.Unlock()
@@ -447,13 +600,37 @@ func checkPin(addr string, cert *x509.Certificate) error {
 		return fmt.Errorf("read the TLS pins: %w", err)
 	}
 	key := TLSAddr(addr)
-	if p, ok := f.Pods[key]; ok {
-		if !strings.EqualFold(p.SHA256, got) {
+	p, ok := f.Pods[key]
+	if !ok {
+		p = Pin{SHA256: got, Subject: cert.Subject.String(), Added: time.Now().UTC().Format(time.RFC3339)}
+	} else {
+		changed := false
+		switch {
+		case strings.EqualFold(p.SHA256, got):
+		case p.Next != "" && strings.EqualFold(p.Next, got):
+			p.SHA256, p.Next, p.Subject, changed = got, "", cert.Subject.String(), true
+		default:
 			return &PinMismatchError{Addr: key, Pinned: p.SHA256, Got: got}
+		}
+		if version < tls.VersionTLS13 && p.TLS == "1.3" {
+			return &TLSDowngradeError{Addr: key, Version: tlsVersionName(version)}
+		}
+		if version >= tls.VersionTLS13 && p.TLS != "1.3" {
+			p.TLS, changed = "1.3", true
+		}
+		if !changed {
+			return nil
+		}
+		f.Pods[key] = p
+		if err := savePins(f, path); err != nil {
+			return fmt.Errorf("save the TLS pin: %w", err)
 		}
 		return nil
 	}
-	f.Pods[key] = Pin{SHA256: got, Subject: cert.Subject.String(), Added: time.Now().UTC().Format(time.RFC3339)}
+	if version >= tls.VersionTLS13 {
+		p.TLS = "1.3"
+	}
+	f.Pods[key] = p
 	if err := savePins(f, path); err != nil {
 		return fmt.Errorf("save the TLS pin: %w", err)
 	}

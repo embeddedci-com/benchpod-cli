@@ -14,11 +14,13 @@ import (
 func TestStartOTAUpload(t *testing.T) {
 	var got struct {
 		path, query, contentType, sig, org string
+		sig2                               string
 		body                               []byte
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.path, got.query = r.URL.Path, r.URL.RawQuery
 		got.contentType, got.sig, got.org = r.Header.Get("Content-Type"), r.Header.Get(OTASignatureHeader), r.Header.Get(OrgHeader)
+		got.sig2 = r.Header.Get(OTASignature2Header)
 		got.body, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "j1", "phase": "streaming", "live": true, "commit_after": false})
@@ -27,7 +29,7 @@ func TestStartOTAUpload(t *testing.T) {
 	c := New(ts.URL)
 	c.Org = orgLab
 	job, err := c.StartOTA(context.Background(), "tok", "dev 1", OTARequest{
-		Image: []byte("IMAGE"), Signature: []byte{1, 2, 3}, DryRun: true})
+		Image: []byte("IMAGE"), Signature: []byte{1, 2, 3}, Signature2: []byte{4, 5}, DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +44,9 @@ func TestStartOTAUpload(t *testing.T) {
 	}
 	if got.sig != base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3}) || got.org != orgLab {
 		t.Errorf("sig %q org %q", got.sig, got.org)
+	}
+	if got.sig2 != base64.RawURLEncoding.EncodeToString([]byte{4, 5}) {
+		t.Errorf("sig2 %q", got.sig2)
 	}
 
 	// A release goes by tag, with no body and no signature header.

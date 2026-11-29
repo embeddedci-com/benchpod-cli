@@ -175,3 +175,69 @@ func TestTargetNames(t *testing.T) {
 		t.Fatal("unsigned targets must not resolve")
 	}
 }
+
+// testdata/fwsign2_vectors.json is benchpod-firmware's stm32h563/test/vectors/fwsign2_vectors.json
+// (format 2, tools/fwsign.py vectors --format 2). This host checks the Ed25519 head only: a case
+// the pod fails on its LMS part alone passes here, and the pod catches it.
+func TestFormat2Vectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "fwsign2_vectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v vectors
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	keys := []Key{{Name: "vector", Public: mustHex(t, v.PublicKey)}}
+	lmsOnly := map[string]bool{
+		"format 2 LMS signature byte flipped":        true,
+		"format 2 LMS path byte flipped":             true,
+		"format 2 LMS signature of another manifest": true,
+		"format 2 unknown LMS key":                   true,
+		"format 2 other LMS key":                     true,
+	}
+	seen := 0
+	for _, c := range v.Cases {
+		target, ok := TargetByName(c.Target)
+		if !ok {
+			t.Fatalf("%s: target %q", c.Name, c.Target)
+		}
+		want := c.Want
+		if lmsOnly[c.Name] {
+			want = ResultOK
+		}
+		sig := mustHex(t, c.Sig)
+		got, _, m := Verify(sig, mustHex(t, v.Images[c.Image]), target, keys)
+		if got != want {
+			t.Errorf("%s: %s, want %s", c.Name, got, want)
+		}
+		if len(sig) == Manifest2Len && m != nil {
+			seen++
+			if m.Format != 2 || len(m.Raw) != ManifestLen || len(m.PQTail) != PQTailLen {
+				t.Errorf("%s: format %d, head %d, tail %d", c.Name, m.Format, len(m.Raw), len(m.PQTail))
+			}
+			if string(m.Bytes()) != string(sig) {
+				t.Errorf("%s: Bytes() is not the .sig2", c.Name)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no format 2 cases")
+	}
+}
+
+// A .sig2 cut to its 128-byte head, or a .sig padded to 1,588 bytes, does not parse.
+func TestFormatLengthMismatch(t *testing.T) {
+	head := make([]byte, ManifestLen)
+	copy(head, magic)
+	head[4] = 2
+	if _, err := Parse(head); err == nil {
+		t.Error("a format 2 head alone parsed")
+	}
+	long := make([]byte, Manifest2Len)
+	copy(long, magic)
+	long[4] = 1
+	if _, err := Parse(long); err == nil {
+		t.Error("a 1,588-byte format 1 manifest parsed")
+	}
+}
