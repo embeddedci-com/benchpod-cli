@@ -169,6 +169,8 @@ func (g *globalFlags) openBenchpodSerial(device string, probeTimeout time.Durati
 	if err != nil {
 		return nil, "", err
 	}
+	// Remember which MCU serial this pod has: flash-self flashes only the DFU device with it.
+	g.rememberPodSerial(console, path)
 	// Remember the auto-detected device so the next run probes it first.
 	if strings.TrimSpace(device) == "" && path != "" && path != hint && cfgErr == nil {
 		if err := saveLastSerial(cfgPath, path); err != nil {
