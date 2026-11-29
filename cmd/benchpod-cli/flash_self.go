@@ -68,6 +68,10 @@ type flashSelfFlags struct {
 	dryRun      bool // --dry-run: stage and verify through embeddedci.com, write nothing
 	// allowUnsigned flashes a downloaded image whose signature is missing or does not check out.
 	allowUnsigned bool
+	// dfuSerial pins the flash to the DFU device with this MCU serial; anyDfu accepts the one DFU
+	// device present without knowing whose it is.
+	dfuSerial string
+	anyDfu    bool
 }
 
 // firmwareReleaseURL returns the GitHub release download URL for the STM32
@@ -115,12 +119,17 @@ func dfuLeaveBenign(leave bool, output string) bool {
 
 // STM32 main flash. The trailing `:leave` makes the bootloader start the new
 // firmware once the download verifies, instead of staying in DFU.
-func dfuUtilDownloadArgs(address string, leave bool, file string) []string {
+// With a serial, `-S <serial>` pins dfu-util to that one device.
+func dfuUtilDownloadArgs(address string, leave bool, file, serial string) []string {
 	addr := address
 	if leave {
 		addr += ":leave"
 	}
-	return []string{"-a", "0", "--dfuse-address", addr, "-D", file}
+	args := []string{}
+	if serial != "" {
+		args = append(args, "-d", stmDfuVidPid, "-S", serial)
+	}
+	return append(args, "-a", "0", "--dfuse-address", addr, "-D", file)
 }
 
 func newFlashSelfCmd(g *globalFlags) *cobra.Command {
@@ -140,6 +149,9 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 			"file) is checked before writing. A downloaded image must be signed with a key\n" +
 			"this CLI knows (--allow-unsigned flashes it anyway); a local file is only\n" +
 			"reported on. Downloads must use https.\n\n" +
+			"Only the DFU device of the pod --connection names is flashed (matched by its MCU\n"+
+			"serial, which the CLI remembers from earlier USB contact); otherwise it refuses and\n"+
+			"lists the DFU devices. --dfu-serial or --any-dfu-device cover a pod whose serial is unknown.\n\n"+
 			"Requires dfu-util on PATH (`brew install dfu-util`; the Homebrew cask pulls\n" +
 			"it in automatically).\n\n" +
 			"--network updates over the pod's network API instead, with no dfu-util and no\n" +
@@ -159,6 +171,11 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 				return runFlashSelfNetwork(g, f, func(name string) bool { return cc.Flags().Changed(name) }, args)
 			}
 			if _, err := g.usbDevice("flash-self"); err != nil {
+				return err
+			}
+			// Which DFU device is the pod to flash: decided before anything is rebooted.
+			target, err := g.resolveDfuTarget(f)
+			if err != nil {
 				return err
 			}
 			bin := strings.TrimSpace(f.dfuUtil)
@@ -194,23 +211,24 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 
 			// The pod as it is now, for the firmware report (nothing when it is already in DFU).
 			var before podVersions
-			if !g.fwReportOptOut() && !dfuDevicePresent(ctx, dfuPath) {
+			if !g.fwReportOptOut() && len(listDfuDevices(ctx, dfuPath)) == 0 {
 				before = g.runningPodVersions()
 			}
 
 			// 2. Make sure the pod is in DFU mode (guiding the user if not).
-			if err := ensureDfuReady(ctx, g, f, dfuPath); err != nil {
+			dev, err := ensureDfuReady(ctx, g, f, dfuPath, target)
+			if err != nil {
 				return err
 			}
 
 			// 3. Refuse an image that does not fit this pod's flash (a 1 MB H563 cannot take
 			//    firmware built for the 2 MB part).
-			if err := checkImageFitsPod(ctx, dfuPath, file); err != nil {
+			if err := checkImageFitsPod(ctx, dfuPath, file, dev.Serial); err != nil {
 				return err
 			}
 
 			// 4. Hand off to dfu-util.
-			dfuArgs := dfuUtilDownloadArgs(f.address, !f.noLeave, file)
+			dfuArgs := dfuUtilDownloadArgs(f.address, !f.noLeave, file, pinSerial(dev))
 			fmt.Fprintf(os.Stderr, "flash-self: flashing — %s %s\n", dfuPath, strings.Join(dfuArgs, " "))
 			c := flashSelfCommandContext(ctx, dfuPath, dfuArgs...)
 			var out bytes.Buffer // also kept, to tell a real failure from the :leave one
@@ -253,6 +271,9 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 	fl := cmd.Flags()
 	fl.StringVar(&f.address, "addr", stmDfuBaseAddr, "flash base address (STM32 main flash)")
 	fl.StringVar(&f.dfuUtil, "dfu-util", "", "path to the dfu-util binary; defaults to the one on PATH")
+	fl.StringVar(&f.dfuSerial, "dfu-serial", "", "flash only the DFU device with this MCU serial (the serial `dfu-util -l` shows); "+
+		"by default it is the named pod's, learned from its USB console")
+	fl.BoolVar(&f.anyDfu, "any-dfu-device", false, "flash the one DFU device that is present without checking whose it is (when the pod's serial is unknown)")
 	fl.BoolVar(&f.noLeave, "no-leave", false, "stay in DFU after flashing instead of starting the new firmware")
 	fl.BoolVar(&f.enterDfu, "enter-dfu", false, "first reboot a running pod into DFU over the USB console, then flash")
 	fl.DurationVar(&f.wait, "wait", 60*time.Second, "how long to wait for the pod to enter / re-enumerate in DFU mode")
@@ -400,23 +421,59 @@ func httpGet(ctx context.Context, url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-// ensureDfuReady makes sure an STM32 DFU device is present before flashing,
-// guiding the user (and waiting) when it isn't.
-func ensureDfuReady(ctx context.Context, g *globalFlags, f *flashSelfFlags, dfuPath string) error {
+// pinSerial is the serial dfu-util is pinned to ("" when the device has no readable one).
+func pinSerial(d dfuDevice) string {
+	if d.Readable() {
+		return d.Serial
+	}
+	return ""
+}
+
+// ensureDfuReady makes sure the DFU device of the pod to flash is present, guiding the user (and
+// waiting) when it isn't, and returns it. Only a device that matches the target is accepted.
+func ensureDfuReady(ctx context.Context, g *globalFlags, f *flashSelfFlags, dfuPath string, t dfuTarget) (dfuDevice, error) {
+	names := g.knownPodNames()
 	if f.enterDfu {
-		if err := enterDfuViaConsole(g); err != nil {
-			return err
+		t.prior = listDfuDevices(ctx, dfuPath)
+		flashedPodSerial = ""
+		if err := enterDfuFn(g); err != nil {
+			return dfuDevice{}, err
+		}
+		// The console's own serial is the pod that was just rebooted: it beats a cached one, but not --dfu-serial.
+		if sn := normalizeMCUSerial(flashedPodSerial); sn != "" && t.source != "--dfu-serial" {
+			t.serial, t.source = sn, "its USB console"
+		}
+		if t.serial == "" {
+			t.fresh = true // no serial known: the DFU device that appears now is the pod
 		}
 		fmt.Fprintf(os.Stderr, "flash-self: waiting up to %s for the DFU device (%s) to re-enumerate...\n", f.wait, stmDfuVidPid)
-		return waitForDfuDevice(ctx, dfuPath, f.wait)
+		return waitForDfuDevice(ctx, dfuPath, f.wait, t, names)
 	}
-	if dfuDevicePresent(ctx, dfuPath) {
-		fmt.Fprintln(os.Stderr, "flash-self: found the pod in DFU mode")
-		return nil
+	if dev, ok, err := pickDfuDevice(listDfuDevices(ctx, dfuPath), t, names); err != nil {
+		return dfuDevice{}, err
+	} else if ok {
+		announceDfuDevice(dev, t)
+		return dev, nil
 	}
 	printDfuInstructions()
 	fmt.Fprintf(os.Stderr, "flash-self: waiting up to %s for the pod to enter DFU mode (Ctrl-C to abort)...\n", f.wait)
-	return waitForDfuDevice(ctx, dfuPath, f.wait)
+	return waitForDfuDevice(ctx, dfuPath, f.wait, t, names)
+}
+
+// announceDfuDevice says which DFU device is about to be flashed.
+func announceDfuDevice(d dfuDevice, t dfuTarget) {
+	serial := d.Serial
+	if !d.Readable() {
+		serial = "(unreadable)"
+	}
+	switch {
+	case t.serial != "" && t.pod != "":
+		fmt.Fprintf(os.Stderr, "flash-self: found the DFU device of %s (serial %s, from %s)\n", podLabel(t.pod), serial, t.source)
+	case t.serial != "":
+		fmt.Fprintf(os.Stderr, "flash-self: found the pod in DFU mode (serial %s, from %s)\n", serial, t.source)
+	default:
+		fmt.Fprintf(os.Stderr, "flash-self: found the pod in DFU mode (serial %s; no pod serial was known to check it against)\n", serial)
+	}
 }
 
 // printDfuInstructions tells a first-time user how to get the pod into DFU mode.
@@ -430,14 +487,8 @@ func printDfuInstructions() {
 	fmt.Fprintln(os.Stderr, "")
 }
 
-// dfuDevicePresent runs `dfu-util -l` once and reports whether the STM32 ROM
-// bootloader is currently enumerated.
-func dfuDevicePresent(ctx context.Context, dfuPath string) bool {
-	lc, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, _ := flashSelfCommandContext(lc, dfuPath, "-l").CombinedOutput()
-	return strings.Contains(string(out), stmDfuVidPid)
-}
+// enterDfuFn is a seam for tests.
+var enterDfuFn = enterDfuViaConsole
 
 // enterDfuViaConsole opens the serial console and sends the `dfu` command to
 // reboot a running pod into its ROM USB DFU bootloader.
@@ -447,7 +498,7 @@ func enterDfuViaConsole(g *globalFlags) error {
 		return fmt.Errorf("enter-dfu: open USB console: %w", err)
 	}
 	// The USB serial number finds this pod again after the update, whatever its port is called then.
-	flashedPodSerial = serialconsole.PortSerialNumber(path)
+	flashedPodSerial = portSerialNumber(path)
 	defer cancel()
 	defer console.Close()
 	if err := console.Dfu(ctx); err != nil {
@@ -457,21 +508,33 @@ func enterDfuViaConsole(g *globalFlags) error {
 	return nil
 }
 
-// waitForDfuDevice polls `dfu-util -l` until the STM32 ROM bootloader enumerates
-// (or the deadline / context expires), so we don't race dfu-util against a USB
-// port that is still re-enumerating.
-func waitForDfuDevice(ctx context.Context, dfuPath string, wait time.Duration) error {
+// waitForDfuDevice polls `dfu-util -l` until the target's STM32 ROM bootloader enumerates (or the
+// deadline / context expires), so we don't race dfu-util against a USB port that is still
+// re-enumerating. A DFU device that is not the target is never taken: the wait ends with a
+// refusal that lists what was found.
+func waitForDfuDevice(ctx context.Context, dfuPath string, wait time.Duration, t dfuTarget, names map[string]string) (dfuDevice, error) {
 	deadline := time.Now().Add(wait)
+	warned := false
 	for {
-		if dfuDevicePresent(ctx, dfuPath) {
-			return nil
+		devs := listDfuDevices(ctx, dfuPath)
+		dev, ok, err := pickDfuDevice(devs, t, names)
+		if err != nil {
+			return dfuDevice{}, err
+		}
+		if ok {
+			announceDfuDevice(dev, t)
+			return dev, nil
+		}
+		if len(devs) > 0 && t.serial != "" && !warned {
+			warned = true
+			fmt.Fprintf(os.Stderr, "flash-self: a DFU device is present but it is not the pod (serial %s); not touching it, still waiting\n%s", t.serial, describeDfuDevices(devs, names))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for the STM32 DFU device (%s) to enumerate", wait, stmDfuVidPid)
+			return dfuDevice{}, noDfuMatchError(devs, t, names, wait)
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("cancelled waiting for the DFU device")
+			return dfuDevice{}, errors.New("cancelled waiting for the DFU device")
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -528,16 +591,13 @@ func dfuFlashKB(listing string) int {
 }
 
 // checkImageFitsPod refuses to DFU an image the pod in DFU mode cannot hold.
-func checkImageFitsPod(ctx context.Context, dfuPath, file string) error {
+func checkImageFitsPod(ctx context.Context, dfuPath, file, serial string) error {
 	image, err := os.ReadFile(file)
 	if err != nil {
 		return fmt.Errorf("firmware file: %w", err)
 	}
 	need := imageNeedsKB(image)
-	lc, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, _ := flashSelfCommandContext(lc, dfuPath, "-l").CombinedOutput()
-	have := dfuFlashKB(string(out))
+	have := dfuFlashKB(listingForSerial(dfuListing(ctx, dfuPath), serial))
 	if have == 0 {
 		fmt.Fprintln(os.Stderr, "flash-self: could not read the pod's flash size from dfu-util; not checking the image fits")
 		return nil

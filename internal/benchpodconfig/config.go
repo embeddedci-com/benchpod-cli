@@ -4,6 +4,7 @@ package benchpodconfig
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -37,6 +38,43 @@ type Config struct {
 	// SensorLibrary is the sensor library version the CLI and the Python SDK use ("latest" or a
 	// release such as "0.2.0"); "" is the version each one pins.
 	SensorLibrary string `json:"sensor_library,omitempty"`
+	// PodSerials maps a pod's short name ("30a9f1") to its MCU serial (12 hex digits, upper case),
+	// which is also the USB serial of its ROM DFU bootloader. flash-self uses it to flash only the
+	// DFU device of the pod it was told to flash.
+	PodSerials map[string]string `json:"pod_serials,omitempty"`
+}
+
+// SetPodSerial records pod (short name) -> MCU serial in the config file at path, creating the
+// file when it is missing. It reports whether the file changed.
+func SetPodSerial(path, pod, serial string) (bool, error) {
+	pod, serial = strings.ToLower(strings.TrimSpace(pod)), strings.ToUpper(strings.TrimSpace(serial))
+	if pod == "" || serial == "" {
+		return false, nil
+	}
+	cfg, err := Load(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	if cfg.PodSerials[pod] == serial {
+		return false, nil
+	}
+	if cfg.PodSerials == nil {
+		cfg.PodSerials = map[string]string{}
+	}
+	cfg.PodSerials[pod] = serial
+	return true, Save(path, cfg)
+}
+
+// PodSerial is the cached MCU serial of pod ("" when unknown).
+func PodSerial(path, pod string) string {
+	cfg, err := Load(path)
+	if err != nil || cfg == nil {
+		return ""
+	}
+	return cfg.PodSerials[strings.ToLower(strings.TrimSpace(pod))]
 }
 
 // EnsurePort returns addr with DefaultPort appended when it carries no port.

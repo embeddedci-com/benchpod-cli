@@ -79,17 +79,21 @@ func newDfuCmd(g *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			console, _, ctx, cancel, err := g.openSerialConsole(device, g.effectiveTimeout(10*time.Second))
+			console, path, ctx, cancel, err := g.openSerialConsole(device, g.effectiveTimeout(10*time.Second))
 			if err != nil {
 				return err
 			}
 			defer cancel()
 			defer console.Close()
+			sn := normalizeMCUSerial(portSerialNumber(path))
 
 			if err := console.Dfu(ctx); err != nil {
 				return fmt.Errorf("dfu: %w", err)
 			}
 			fmt.Fprintln(os.Stderr, "Device entering DFU (USB bootloader). USB console disconnected; this is expected.")
+			if sn != "" {
+				fmt.Fprintf(os.Stderr, "Its DFU serial is %s (flash-self checks it; with several pods on USB, `benchpod flash-self --dfu-serial %s`).\n", sn, sn)
+			}
 			fmt.Fprintln(os.Stderr, "Write firmware with `benchpod flash-self <firmware.bin>` (or dfu-util) to flash.")
 			return nil
 		},

@@ -736,6 +736,16 @@ firmware** there are two paths, mirroring how the two pod MCUs boot:
     benchpod flash-self --enter-dfu
     ```
 
+  **Which pod gets flashed.** With several pods on USB, `flash-self` flashes only the DFU
+  device of the pod `--connection` names (`usb:benchpod-a1b2c3`). A pod's DFU serial is its
+  MCU serial, the same 12 hex digits as its USB console serial; the CLI remembers it
+  (`pod_serials` in `config.json`) whenever it talks to the pod over USB, and pins `dfu-util`
+  to it with `-S`. If that pod's DFU device is not present, it refuses and lists the DFU
+  devices it found. For a pod you put in DFU by hand whose serial is not known yet, pass
+  `--dfu-serial <serial>` (or `--any-dfu-device` when only one DFU device is present). With
+  no pod named and one DFU device present, it flashes that one and prints its serial; with
+  several, it refuses and lists them.
+
   Overrides: a local path (`benchpod flash-self ./bench_pod_stm32.bin`), an
   explicit `--firmware-url`, or a pinned `--firmware-version v0.0.5`.
 
@@ -2247,6 +2257,8 @@ embeddedci.com. See [Flashing the pod itself](#flashing-the-pod-itself-stm32-usb
 | `--firmware-version` | (latest)     | Fetch this release tag instead of the latest.                 |
 | `--firmware-url`     | (latest)     | Download the firmware from this URL instead (https only).     |
 | `--allow-unsigned`   | off          | Flash a downloaded image whose signature is missing or fails (a local file is never refused). |
+| `--dfu-serial`       | the named pod's | Flash only the DFU device with this MCU serial (the serial `dfu-util -l` shows). |
+| `--any-dfu-device`   | off          | Flash the one DFU device present without checking whose it is (for a pod whose serial is unknown). |
 | `--addr`             | `0x08000000` | Flash base address (STM32 main flash).                        |
 | `--dfu-util`         | (`PATH`)     | Path to the `dfu-util` binary.                                |
 | `--no-leave`         | off          | Stay in DFU after flashing instead of starting the firmware.  |

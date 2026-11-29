@@ -41,7 +41,7 @@ func TestDfuUtilDownloadArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := strings.Join(dfuUtilDownloadArgs(tt.address, tt.leave, tt.file), " ")
+			got := strings.Join(dfuUtilDownloadArgs(tt.address, tt.leave, tt.file, ""), " ")
 			if got != tt.want {
 				t.Errorf("dfuUtilDownloadArgs() = %q, want %q", got, tt.want)
 			}
