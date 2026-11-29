@@ -149,9 +149,9 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 			"file) is checked before writing. A downloaded image must be signed with a key\n" +
 			"this CLI knows (--allow-unsigned flashes it anyway); a local file is only\n" +
 			"reported on. Downloads must use https.\n\n" +
-			"Only the DFU device of the pod --connection names is flashed (matched by its MCU\n"+
-			"serial, which the CLI remembers from earlier USB contact); otherwise it refuses and\n"+
-			"lists the DFU devices. --dfu-serial or --any-dfu-device cover a pod whose serial is unknown.\n\n"+
+			"Only the DFU device of the pod --connection names is flashed (matched by its MCU\n" +
+			"serial, which the CLI remembers from earlier USB contact); otherwise it refuses and\n" +
+			"lists the DFU devices. --dfu-serial or --any-dfu-device cover a pod whose serial is unknown.\n\n" +
 			"Requires dfu-util on PATH (`brew install dfu-util`; the Homebrew cask pulls\n" +
 			"it in automatically).\n\n" +
 			"--network updates over the pod's network API instead, with no dfu-util and no\n" +
