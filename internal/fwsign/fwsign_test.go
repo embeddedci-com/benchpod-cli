@@ -190,11 +190,15 @@ func TestFormat2Vectors(t *testing.T) {
 	}
 	keys := []Key{{Name: "vector", Public: mustHex(t, v.PublicKey)}}
 	lmsOnly := map[string]bool{
-		"format 2 LMS signature byte flipped":        true,
-		"format 2 LMS path byte flipped":             true,
-		"format 2 LMS signature of another manifest": true,
-		"format 2 unknown LMS key":                   true,
-		"format 2 other LMS key":                     true,
+		"format 2 LMS signature byte flipped":         true,
+		"format 2 LMS path byte flipped":              true,
+		"format 2 root signature byte flipped":        true,
+		"format 2 release key byte flipped":           true,
+		"format 2 Nspk not 1":                         true,
+		"format 2 release key not signed by the root": true,
+		"format 2 LMS signature of another manifest":  true,
+		"format 2 unknown LMS key":                    true,
+		"format 2 other LMS key":                      true,
 	}
 	seen := 0
 	for _, c := range v.Cases {
@@ -226,7 +230,7 @@ func TestFormat2Vectors(t *testing.T) {
 	}
 }
 
-// A .sig2 cut to its 128-byte head, or a .sig padded to 1,588 bytes, does not parse.
+// A .sig2 cut to its 128-byte head, or a .sig padded to 3,100 bytes, does not parse.
 func TestFormatLengthMismatch(t *testing.T) {
 	head := make([]byte, ManifestLen)
 	copy(head, magic)
@@ -238,6 +242,6 @@ func TestFormatLengthMismatch(t *testing.T) {
 	copy(long, magic)
 	long[4] = 1
 	if _, err := Parse(long); err == nil {
-		t.Error("a 1,588-byte format 1 manifest parsed")
+		t.Error("a 3,100-byte format 1 manifest parsed")
 	}
 }

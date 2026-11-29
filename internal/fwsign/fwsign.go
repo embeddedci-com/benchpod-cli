@@ -20,8 +20,8 @@
 //	56  8 key_id: first 8 bytes of SHA-512(public key)
 //	64 64 Ed25519 signature over Context || bytes 0..63
 //
-// Format 2 ("<asset>.sig2", 1,588 bytes) is the 128 bytes above with format = 2, followed by the
-// post-quantum part (an LMS key id and signature, PQTailLen bytes). The pod checks both
+// Format 2 ("<asset>.sig2", 3,100 bytes) is the 128 bytes above with format = 2, followed by the
+// post-quantum part (an 8-byte root key id and a two-level HSS signature, PQTailLen bytes). The pod checks both
 // signatures; this package checks the Ed25519 head only and carries the rest along. An upload
 // sends the head in ota_begin's sig and the post-quantum part as data right after the image.
 package fwsign
@@ -44,7 +44,7 @@ import (
 const ManifestLen = 128
 
 // PQTailLen is the post-quantum part of a format 2 manifest (.sig2), after its 128-byte head.
-const PQTailLen = 1460
+const PQTailLen = 2972
 
 // Manifest2Len is the size of a .sig2 file.
 const Manifest2Len = ManifestLen + PQTailLen
@@ -136,7 +136,7 @@ func UnpackVersion(v uint32) string {
 	return fmt.Sprintf("%d.%d.%d", v>>16, (v>>8)&0xFF, v&0xFF)
 }
 
-// Parse reads a manifest: a 128-byte format 1 .sig or a 1,588-byte format 2 .sig2. It checks
+// Parse reads a manifest: a 128-byte format 1 .sig or a 3,100-byte format 2 .sig2. It checks
 // the length, magic, format and target number only.
 func Parse(sig []byte) (Manifest, error) {
 	var m Manifest

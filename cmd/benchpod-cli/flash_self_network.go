@@ -105,7 +105,7 @@ func networkFlashAddr(g *globalFlags) (string, error) {
 }
 
 // uploadFirmwareLAN stages image on the pod and commits it. manifest is a .sig (128 bytes), a
-// .sig2 (1,588 bytes: its head goes in ota_begin, the rest after the image) or nil. The commit's reply is best effort:
+// .sig2 (3,100 bytes: its head goes in ota_begin, the rest after the image) or nil. The commit's reply is best effort:
 // the pod writes its flash and restarts right after acknowledging, so a connection that drops
 // there is the expected end, not a failure.
 func uploadFirmwareLAN(ctx context.Context, lan lanSession, image, manifest []byte, progress func(done, total int)) error {

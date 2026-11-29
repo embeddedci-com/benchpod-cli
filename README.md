@@ -2824,6 +2824,37 @@ keys it trusts. Over embeddedci.com, the pod's USB network adapter or the LAN. T
 
 Same as `benchpod sig-policy`.
 
+### `benchpod sig-lock`
+
+Show the pod's signature lock, or set one of its two locks (firmware with the `sig_lock`
+feature). Both locks cannot be undone in software: only a USB DFU install of a release file
+(which erases the flash) clears them. With no flags it prints the policy (`pq-required` or
+`format1-allowed`) and the signing keys the pod knows, with revoked ones marked.
+
+- `--require-pq`: from now on the pod accepts only format 2 manifests (`.sig2`). The pod
+  refuses it unless the running firmware was installed from a format 2 manifest; `--force`
+  sets it anyway.
+- `--revoke <id> --kind <kind>`: the pod refuses manifests signed by this key. The id is 16 hex
+  digits; the kind is `ed25519`, `lms` or `lms-release`.
+
+A change asks you to type its confirm word (`require-pq` or `revoke-key`). Without a terminal
+the command refuses unless you pass `--yes`. Works over USB, a paired LAN computer and
+`embeddedci:<name>` (an organization owner or admin).
+
+| Flag           | Default | Purpose                                                        |
+|----------------|---------|----------------------------------------------------------------|
+| `--require-pq` |         | Accept only format 2 manifests from now on.                    |
+| `--force`      |         | With `--require-pq`: set it even if the running firmware was not installed from a format 2 manifest. |
+| `--revoke`     | (none)  | Revoke the signing key with this id (16 hex digits).           |
+| `--kind`       | (none)  | Kind of the key to revoke: `ed25519`, `lms` or `lms-release`.  |
+| `--yes`        |         | Do not ask for the confirm word (for scripts).                 |
+
+```bash
+benchpod sig-lock                                    # policy and keys
+benchpod sig-lock --require-pq
+benchpod sig-lock --revoke 21c9791a92a93dd1 --kind lms --yes
+```
+
 ### `benchpod identity`
 
 Show the pod's device identity (USB). See
