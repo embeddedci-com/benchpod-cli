@@ -1,63 +1,48 @@
 package tcpclient
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"math/big"
-	"net"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
 
-// A ticket saved by one run resumes in the next (a fresh in-memory cache stands for a new
-// process), and forgetSessions drops it.
-func TestSessionTicketSurvivesTheProcess(t *testing.T) {
+func TestSavedSessionsFileIsPrivateAndShortLived(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not access rights on Windows")
+	}
+	prev := PinStorePath
 	PinStorePath = filepath.Join(t.TempDir(), "known_pods.json")
-	defer func() { PinStorePath = "" }()
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "pod"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	srv := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		MaxVersion: tls.VersionTLS12}
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", srv)
+	defer func() { PinStorePath = prev }()
+	path, err := sessionsPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) { _ = c.(*tls.Conn).Handshake(); c.Read(make([]byte, 1)); c.Close() }(c)
-		}
-	}()
-	dial := func() bool {
-		cfg, _ := tlsConfig(ln.Addr().String(), true)
-		c, err := tls.Dial("tcp", ln.Addr().String(), cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		c.Write([]byte{0}) // the TLS 1.2 ticket arrives with the handshake
-		return c.ConnectionState().DidResume
+	c := &fileSessionCache{}
+	// A written file is 0600.
+	c.save(map[string]savedSession{"a": {Ticket: "x", State: "y", Saved: time.Now().UTC().Format(time.RFC3339)}}, path)
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("saved sessions file: %v, mode %v; want 0600", err, st)
 	}
-	if dial() {
-		t.Fatal("first connection resumed")
+	// An old entry is dropped on the next save.
+	old := time.Now().Add(-ticketLifetime - time.Minute).UTC().Format(time.RFC3339)
+	m := map[string]savedSession{"old": {Ticket: "x", State: "y", Saved: old}}
+	c.save(m, path)
+	if _, ok := m["old"]; ok {
+		t.Fatal("an entry past the ticket lifetime was kept")
 	}
-	sessionCache.(*fileSessionCache).mem = tls.NewLRUClientSessionCache(32) // a new process
-	if !dial() {
-		t.Fatal("the saved ticket did not resume")
+	// A file that others can read is removed unread.
+	c.save(map[string]savedSession{"b": {Ticket: "x", State: "y", Saved: time.Now().UTC().Format(time.RFC3339)}}, path)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	forgetSessions()
-	if dial() {
-		t.Fatal("resumed after forgetSessions")
+	got, _ := c.load()
+	if len(got) != 0 {
+		t.Fatalf("loaded a world-readable sessions file: %v", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("world-readable sessions file was not removed: %v", err)
 	}
 }

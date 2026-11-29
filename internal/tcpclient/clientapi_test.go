@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,5 +272,60 @@ func TestClientTooOldRefusal(t *testing.T) {
 	want := "this pod's firmware needs a newer benchpod CLI (pod API 2, this CLI handles 2): " + UpdatePath
 	if err.Error() != want {
 		t.Fatalf("err = %q, want %q", err, want)
+	}
+}
+
+// The API level check rides on the command's own connection: one connection, status first, then
+// the command.
+func TestAPIProbeSharesTheCommandConnection(t *testing.T) {
+	SetAPIProbe(true)
+	defer func() { SetAPIProbe(false); ResetAPIProbe() }()
+	ResetAPIProbe()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var conns atomic.Int32
+	lines := make(chan string, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer c.Close()
+				rd := bufio.NewReader(c)
+				for {
+					line, err := rd.ReadString('\n')
+					if err != nil {
+						return
+					}
+					var req map[string]any
+					_ = json.Unmarshal([]byte(line), &req)
+					lines <- req["cmd"].(string)
+					if req["cmd"] == "status" {
+						io.WriteString(c, `{"status":"ok","data":{"version":"4.0.0","api":2,"min_client_api":2}}`+"\n")
+					} else {
+						io.WriteString(c, `{"status":"ok","data":"pong"}`+"\n")
+					}
+				}
+			}()
+		}
+	}()
+	cl := &Client{Addr: ln.Addr().String(), TLS: TLSOff}
+	for i := 0; i < 2; i++ {
+		if _, err := cl.Command(context.Background(), map[string]any{"cmd": "ping"}); err != nil {
+			t.Fatalf("ping %d: %v", i, err)
+		}
+	}
+	if n := conns.Load(); n != 2 {
+		t.Fatalf("%d connections for two commands, want 2 (the check is made once, on the first)", n)
+	}
+	got := []string{<-lines, <-lines, <-lines}
+	if got[0] != "status" || got[1] != "ping" || got[2] != "ping" {
+		t.Fatalf("lines = %v, want status, ping, ping", got)
 	}
 }

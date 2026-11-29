@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/serialconsole"
 )
 
@@ -32,6 +34,54 @@ type blobTarget interface {
 	// Method is the firmware report's name for the way in: "usb_console", "usb_network", "lan".
 	Method() string
 }
+
+// sigFormat2Taker is a blobTarget that can say whether the pod takes format 2 manifests (.sig2).
+type sigFormat2Taker interface {
+	TakesSigFormat2(ctx context.Context) bool
+}
+
+// takesSigFormat2 says whether t's pod takes format 2 manifests; false when it cannot tell.
+func takesSigFormat2(ctx context.Context, t blobTarget) bool {
+	if s, ok := t.(sigFormat2Taker); ok {
+		return s.TakesSigFormat2(ctx)
+	}
+	return false
+}
+
+// TakesSigFormat2 asks the pod's status for the feature ota_sig_format2.
+func (l lanBlobs) TakesSigFormat2(ctx context.Context) bool {
+	var raw json.RawMessage
+	if l.lan.cmd(ctx, features.StatusRequest(), &raw) != nil {
+		return false
+	}
+	ok, err := features.Has(raw, "ota_sig_format2")
+	return err == nil && ok
+}
+
+// sendOTAData sends data as ota_data lines starting at offset base, reporting progress over
+// the bytes of data.
+func sendOTAData(ctx context.Context, lan lanSession, data []byte, base int, progress func(done, total int)) error {
+	for off := 0; off < len(data); off += lanBlobChunk {
+		end := min(off+lanBlobChunk, len(data))
+		if err := lan.cmd(ctx, map[string]any{"cmd": "ota_data", "offset": base + off,
+			"data": base64.RawURLEncoding.EncodeToString(data[off:end])}, nil); err != nil {
+			return &otaDataError{offset: base + off, err: err}
+		}
+		if progress != nil {
+			progress(end, len(data))
+		}
+	}
+	return nil
+}
+
+// otaDataError is an ota_data line the pod did not take.
+type otaDataError struct {
+	offset int
+	err    error
+}
+
+func (e *otaDataError) Error() string { return fmt.Sprintf("at byte %d: %v", e.offset, e.err) }
+func (e *otaDataError) Unwrap() error { return e.err }
 
 // lanBlobChunk is the raw bytes per ota_data line (as the LAN OTA in hwe2e sends).
 const lanBlobChunk = 768
@@ -119,8 +169,9 @@ func (l lanBlobs) UploadSigned(ctx context.Context, target string, data []byte, 
 	sum := sha256.Sum256(data)
 	begin := map[string]any{"cmd": "ota_begin", "size": len(data), "sha256": hex.EncodeToString(sum[:]),
 		"target": target, "version": version}
-	if len(manifest) == serialconsole.ManifestLen {
-		begin["sig"] = base64.RawURLEncoding.EncodeToString(manifest)
+	head, tail := splitManifest(manifest)
+	if head != nil {
+		begin["sig"] = base64.RawURLEncoding.EncodeToString(head)
 		rep.Supported, rep.Sent = true, true
 	}
 	var st otaSession
@@ -133,16 +184,14 @@ func (l lanBlobs) UploadSigned(ctx context.Context, target string, data []byte, 
 			_ = l.lan.cmd(ctx, map[string]any{"cmd": "ota_abort"}, nil)
 		}
 	}
-	for off := 0; off < len(data); off += lanBlobChunk {
-		end := min(off+lanBlobChunk, len(data))
-		if err := l.lan.cmd(ctx, map[string]any{"cmd": "ota_data", "offset": off,
-			"data": base64.RawURLEncoding.EncodeToString(data[off:end])}, nil); err != nil {
-			abort()
-			return rep, fmt.Errorf("upload %s at %d: %w", target, off, err)
-		}
-		if progress != nil {
-			progress(end, len(data))
-		}
+	if err := sendOTAData(ctx, l.lan, data, 0, progress); err != nil {
+		abort()
+		return rep, fmt.Errorf("upload %s %w", target, err)
+	}
+	// Format 2: the manifest's post-quantum part follows the image in the same stream.
+	if err := sendOTAData(ctx, l.lan, tail, len(data), nil); err != nil {
+		abort()
+		return rep, fmt.Errorf("upload %s: post-quantum signature part %w", target, err)
 	}
 	if err := l.lan.cmd(ctx, map[string]any{"cmd": "ota_end"}, &st); err != nil {
 		abort()

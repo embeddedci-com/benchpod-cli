@@ -92,6 +92,7 @@ func newLanTLSCmd(g *globalFlags) *cobra.Command {
 	root.Flags().BoolVar(&pemOut, "pem", false, "print the certificate the pod presents, PEM")
 
 	var certFile, keyFile, expect string
+	var keepOld bool
 	setCert := &cobra.Command{
 		Use:   "set-cert --cert <cert.pem> --key <key.pem>",
 		Short: "Install your own certificate and private key for port 8443",
@@ -114,9 +115,10 @@ func newLanTLSCmd(g *globalFlags) *cobra.Command {
 		Short: "Pin the certificate the pod presents now (after a deliberate change)",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return run(func(out, _ io.Writer) error { return runLanTLSTrust(g, expect, out) })
+			return run(func(out, _ io.Writer) error { return runLanTLSTrust(g, expect, keepOld, out) })
 		},
 	}
+	trust.Flags().BoolVar(&keepOld, "keep-old", false, "keep the current pin and add this certificate as the second one (a rotation in advance: it becomes the pin when the pod presents it); with --sha256 the pod need not present it yet")
 	trust.Flags().StringVar(&expect, "sha256", "", "only trust a certificate with this SHA-256 (from the pod's console `lan-tls` or the web app)")
 
 	onOffCmd := func(use, key, short string) *cobra.Command {
@@ -295,10 +297,19 @@ func runLanTLSPEM(g *globalFlags, out io.Writer) error {
 	return pem.Encode(out, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 }
 
-func runLanTLSTrust(g *globalFlags, expect string, out io.Writer) error {
+func runLanTLSTrust(g *globalFlags, expect string, keepOld bool, out io.Writer) error {
 	addr, err := lanTLSAddr(g, "trust")
 	if err != nil {
 		return err
+	}
+	if keepOld && strings.TrimSpace(expect) != "" {
+		// The second pin is named: the pod may still present the old certificate, so do not ask it.
+		if err := tcpclient.SetNextPinFingerprint(addr, expect); err != nil {
+			return fmt.Errorf("lan-tls trust: %w", err)
+		}
+		fmt.Fprintf(out, "Kept the current pin for %s and added sha256 %s as the second one\n",
+			tcpclient.TLSAddr(addr), strings.ToLower(strings.TrimSpace(expect)))
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(20*time.Second))
 	defer cancel()
@@ -309,6 +320,13 @@ func runLanTLSTrust(g *globalFlags, expect string, out io.Writer) error {
 	fp := tcpclient.Fingerprint(cert)
 	if e := strings.ToLower(strings.TrimSpace(expect)); e != "" && e != fp {
 		return fmt.Errorf("lan-tls trust: the pod presents sha256 %s, not %s; not trusted", fp, e)
+	}
+	if keepOld {
+		if err := tcpclient.SetNextPinFingerprint(addr, fp); err != nil {
+			return fmt.Errorf("lan-tls trust: %w", err)
+		}
+		fmt.Fprintf(out, "Kept the current pin for %s and added sha256 %s as the second one\n", tcpclient.TLSAddr(addr), fp)
+		return nil
 	}
 	if err := tcpclient.SetPin(addr, cert); err != nil {
 		return fmt.Errorf("lan-tls trust: %w", err)

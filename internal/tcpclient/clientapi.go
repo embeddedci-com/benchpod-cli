@@ -1,10 +1,12 @@
 package tcpclient
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -270,6 +272,56 @@ func (c *Client) probePodAPI(ctx context.Context, req map[string]any) error {
 	}
 	probeMu.Lock()
 	probeRes[addr] = verdict
+	probeMu.Unlock()
+	return verdict
+}
+
+// probeVerdict is the cached API level verdict for c's address. known is true when no probe is
+// needed for req (the probe is off, req is status, or the address was already checked); v is then
+// the verdict (nil: fine).
+func (c *Client) probeVerdict(req map[string]any) (v error, known bool) {
+	if !APIProbe(req) {
+		return nil, true
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	v, known = probeRes[strings.TrimSpace(c.Addr)]
+	return v, known
+}
+
+// probeOn reads status on an open connection and records the pod's API level verdict for c's
+// address, the same check probePodAPI makes on a connection of its own. A nil return means req may
+// go out on the same connection.
+func (c *Client) probeOn(ctx context.Context, conn net.Conn, reader *bufio.Reader, req map[string]any) error {
+	statusReq := map[string]any{"cmd": "status", "caps": false}
+	line, err := json.Marshal(tagRequest(statusReq, true))
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("send request: %w", err)
+	}
+	r, err := readReply(reader)
+	if err != nil {
+		return readErr(ctx, err)
+	}
+	var verdict error
+	switch r.Status {
+	case "ok":
+		if err := checkReply(statusReq, r.Data); err != nil {
+			verdict = err
+		} else {
+			verdict = CheckPodAPI(r.Data)
+		}
+	case "error":
+		// status always runs, so this is the pod's refusal of this client (BP0030): the command
+		// would get the same one.
+		return replyErrorAt(r, c.Addr)
+	default:
+		return fmt.Errorf("unexpected response status %q", r.Status)
+	}
+	probeMu.Lock()
+	probeRes[strings.TrimSpace(c.Addr)] = verdict
 	probeMu.Unlock()
 	return verdict
 }

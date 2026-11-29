@@ -320,7 +320,7 @@ leave out from the profile named by `--wiring-profile`, else the pod's default:
 | `flash`     | `--nreset`   | `swd_nreset`  |
 | `flash`     | `--target`   | `swd_target`  |
 | `spi-flash` | `--sck`, `--mosi`, `--miso`, `--cs` | `spi_sclk`, `spi_mosi`, `spi_miso`, `spi_cs` |
-| `detect`    | (none: no pin flags) | `swd_swclk`, `swd_swdio`, the JTAG fields, `efuse`, `uart_rx`, `uart_tx` and the signals named in [`benchpod detect`](#benchpod-detect) |
+| `detect`    | (none: no pin flags) | `swd_swclk`, `swd_swdio`, the JTAG fields, `supply`, `uart_rx`, `uart_tx` and the signals named in [`benchpod detect`](#benchpod-detect) |
 
 Flags always win. The log says which values came from the profile (`[benchpod] flash: SWCLK
 LA11, SWDIO LA12 from the pod's wiring profile; ...`) or that the flags were used. Firmware
@@ -376,12 +376,12 @@ benchpod status --json     # the pod's raw status reply
 
 # Hardware (network):
 benchpod la voltage 3.3V                          # the DUT's I/O voltage for now (it normally comes from the wiring profile)
-benchpod la voltage 5V                            # digital board v3r4: 5 V I/O (see the 5 V page linked under la voltage)
+benchpod la voltage 5V                            # digital board v4: 5 V I/O (see the 5 V page linked under la voltage)
 benchpod generate --waveform sine --freq 1kHz --path 3v3 --amplitude-v 1 --offset-v 1.65 --duration 2s   # DAC waveform
 benchpod measure --waveform sine --samples 1024   # DAC + ADC loopback
 benchpod capture --samples 1024 --format csv      # ADC snapshot
 benchpod test ...
-benchpod la pull 3 up                             # LA pin pull resistor: up, down or off (digital v3r4: every pin, strength picked by the pod)
+benchpod la pull 3 up                             # LA pin pull resistor: up, down or off (digital v4: every pin, strength picked by the pod)
 benchpod la status
 benchpod la step --la 6 --steps 200 --delay 500us --dir-la 7 --direction 1
 benchpod la pins                                  # every LA pin: function, level, pull-up, direction, warnings
@@ -701,7 +701,7 @@ benchpod usb-check enumerate           # then check the board's USB firmware: se
 benchpod usb-hid capture               # and the HID reports it sends
 ```
 
-The board's own USB cable goes in the pod's USB-A host port (board v3r4 and later, `--port usb_a`,
+The board's own USB cable goes in the pod's USB-A host port (board v4 and later, `--port usb_a`,
 the default there). Older pods use their USB-C connector through a breakout (`--port usb_c`).
 
 #### Flashing the pod itself (STM32, USB DFU)
@@ -827,7 +827,7 @@ benchpod ci upload embeddedci-runs/<run>      # a run made offline
 5. Runs the steps in order. A step marked `required: true` that fails stops the run (the
    steps after it are recorded as skipped); every other step runs whatever happened before.
 6. Cleans up, always, also after a failure or Ctrl-C: by default DAC output stopped, both
-   target-power rails off, emulated sensors stopped, pull resistors off.
+   target-power supplies off, emulated sensors stopped, pull resistors off.
 7. Checks the run's health (the pod still answers and did not reboot, the lease held),
    writes the run folder and prints a summary with the failed cases.
 
@@ -962,7 +962,8 @@ With `firmware` set and no `flash` step, the run flashes first (a required step 
 `flash`); the firmware is flashed once also with `--repeat`. Flash settings (SWD pins, target
 config, reset) come from the wiring profile, like `benchpod flash`; `firmware.flash` takes
 `target`, `swclk`, `swdio`, `nreset`, `load_address`, `target_power`, `verify`, `reset`,
-`connect_under_reset` and `openocd`.
+`connect_under_reset` and `openocd`. `target_power` is a supply (`5v`, `external`, `3v3` or `1v8`);
+`1`, `2` and `internal` still work but warn.
 
 Every step has exactly one of these keys, plus optional `id`, `name`, `required`, `timeout`
 and `expect`:
@@ -970,11 +971,11 @@ and `expect`:
 | Step | What it does | Metrics |
 |---|---|---|
 | `flash: {}` | Flashes the firmware. | |
-| `power_on: {}` | Sets the profile's I/O voltage (only while the rail is off), then turns on the profile's rail. | |
-| `power_off: {}` | Turns the profile's rail off. | |
+| `power_on: {}` | Sets the profile's I/O voltage (only while the supply is off), then turns on the profile's supply (`5v`, `external`, or on a BenchPod v4 `3v3` or `1v8`, see [`benchpod wiring`](#benchpod-wiring)). | |
+| `power_off: {}` | Turns the profile's supply off. | |
 | `power_cycle: {until, timeout, off_ms, port, dtr, rts, baud}` | Power off, wait `off_ms` (default 500), power on; with `until` (a regex) it reads the DUT's UART (the profile's `uart_rx`/`uart_tx`/`uart_baud`) until it matches within `timeout` (default 10s). `port: usb` reads the board's USB serial port instead (see below). | `boot_ms`: power on to the match |
 | `uart_expect: {until, send, timeout, port, dtr, rts, baud}` | Sends `send` (optional) to the DUT's UART and waits up to `timeout` (default 5s) for `until`. `port: usb` as above. | `match_ms` |
-| `measure_power: {duration}` | Records the profile's rail for `duration` (default 2s). | `mean_ma`, `peak_ma`, `min_ma`, `mean_v` |
+| `measure_power: {duration}` | Records the profile's supply for `duration` (default 2s). | `mean_ma`, `peak_ma`, `min_ma`, `mean_v` |
 | `wait: 2s` | Waits. | |
 | `pytest: {path, args, python}` | Runs pytest (`pytest: tests` is short for `{path: tests}`). | the tests' `measure()` values |
 | `run: <command>` | Runs a shell command; `results: junit:<path>` or `results: gotest-json` reads its cases. | numeric JUnit properties |
@@ -1292,14 +1293,14 @@ Connectivity check over the network or through embeddedci.com. No flags.
 A short summary of the pod over the network or through embeddedci.com
 (`--connection embeddedci:<name>`): firmware version (and whether a newer
 release exists, when GitHub answers within a few seconds), gateware, board, the board
-I/O (LA) voltage or "not set", target power (the internal 5 V and external eFuses),
-the power draw (each rail that is on and, on boards with the pod's own current monitor,
+I/O (LA) voltage or "not set", the supplies (5 V and external, on a BenchPod v4 also 3.3 V and 1.8 V, each on or off),
+the power draw (each supply that is on and, on boards with the pod's own current monitor,
 the pod's draw and the total it takes from USB),
 the network address and link, the cloud registration (and, when this machine is
 signed in, whether the pod is on your account), and a cloud job's lease when one
 holds the pod. With firmware 3.9.0+ a `USB` line shows the pod's USB network address
 and warns when the USB port powering the pod offers only default USB power (500 mA),
-which may not carry the pod plus a DUT on the internal 5 V rail. On a two-board pod whose
+which may not carry the pod plus a DUT on the 5 V supply. On a two-board pod whose
 digital board and analog module use different flat-cable pinouts, a `DAC` line says
 `off: board/module pinout mismatch` (the pod keeps the DAC off and refuses DAC commands with
 `BP0080`). Over USB it asks over the pod's USB network adapter when that is up, else it prints
@@ -1311,11 +1312,16 @@ BenchPod at 192.168.1.220:8080
   Gateware      48
   Board         stm32h563 v3
   I/O voltage   3.3 V
-  Target power  off
+  Supplies      5 V off, external off
   Network       192.168.1.220 (ready), Wi-Fi connected
   MAC           Ethernet 02:35:c7:76:b7:9b, Wi-Fi 7c:e8:b1:c5:ca:6c
   Cloud         registered, connected, on your account as benchpod-baea06
 ```
+
+The `Supplies` line lists every target power supply: `5 V`, `external` and, on a BenchPod v4
+(firmware with feature `supply_3v3_1v8`), `3.3 V` (J1 pin 17) and `1.8 V` (J1 pin 18), for
+example `5 V on, external off, 3.3 V on, 1.8 V on`. The 3.3 V and 1.8 V supplies come on at boot;
+scripts and the MCP server switch them (`power_on` with `supply`).
 
 The `MAC` line (firmware after 3.10.7) has the Ethernet MAC and, on a pod with Wi-Fi, the MAC it
 uses on Wi-Fi, or `not known yet` until a `benchpod scan-wifi` or a join tells the pod. Through
@@ -1599,9 +1605,9 @@ embeddedci.com; `la voltage` also works over USB.
 ### `benchpod la voltage [VOLTAGE]`
 
 Show or set the LA bank's I/O voltage, which must match the DUT's: `1.8V` or `3.3V`
-(also `1800mV` or `3.3`: a bare number is volts), or `5V` on a pod with the digital board v3r4
-([5 V I/O](https://embeddedci.com/docs/benchpod-targets/5v-rs485#5v-io): pin 21 goes to 5 V,
-and the output then shows pin 21). Leave it out to show the setting. The pod refuses
+(also `1800mV` or `3.3`: a bare number is volts), or `5V` on a pod with the digital board v4
+([5 V I/O](https://embeddedci.com/docs/benchpod-targets/5v-rs485#5v-io): the I/O reference (VREF OUT, J1 pin 21)
+goes to 5 V, and the output then shows VREF OUT). Leave it out to show the setting. The pod refuses
 LA capture, UART, SWD flash, pull-ups and sensor emulation until it is set;
 1.8 V needs a v3 pod, and the pod refuses a change while an LA pin is in use. Works
 over the network, over USB and through embeddedci.com. No flags.
@@ -1773,6 +1779,46 @@ benchpod expansion tca9555 --addr 0x20 --sda 1 --scl 2
 benchpod expansion mcp23017 --addr 0x20,0x21 --pullups external --json
 ```
 
+**INA current monitors (µA currents).** The pod's own current monitors step about 125 µA, too coarse
+for a sleep current. Put a shunt in series between the pod's target-power output and the DUT and an INA
+breakout across it (IN+ on the supply side; IN- and the bus pin on the DUT side), and give the chip
+(`ina226`, `ina228`, `ina238`, `ina219`, `ina260`, `ina3221`) and `--shunt` in ohms. The command probes
+the chip (manufacturer and die ID where it has them), resets and configures it for continuous
+conversion, and prints the current through the shunt, the bus voltage and the power; `--seconds N`
+measures for N seconds and prints the mean, minimum and maximum. With 10 ohm an INA226 resolves
+0.25 µA up to about 8 mA. The LA voltage must be 3.3 V or 5 V (the chips do not run at 1.8 V). The SDK
+(`bp.expansion("ina226", shunt_ohm=10)` with `measure_power(monitor=True)`, or `monitor="<name>"` with several) and the MCP server's
+`expansion` tool keep the monitor attached; the CLI resets and reads it once per run and leaves it
+running.
+
+```bash
+benchpod expansion ina226 --shunt 10 --sda 1 --scl 2
+benchpod expansion ina228 --shunt 10 --max-current 0.001 --seconds 5 --json
+```
+
+**Monitors in the wiring profile.** The profile's optional `monitors` key (at most 8 entries) describes
+the INA breakouts on the bench, so the command needs no flags. `benchpod expansion <chip>` takes what
+the flags leave out from the entries whose `chip` matches: with `--addr` the entry at that address,
+without it every matching entry (each one is read). Explicit flags win. The entry's `name` is printed
+next to the chip (and is `name` in the JSON); without one it is `chip@0xAA` (ina3221: `.channel`
+appended). `--shunt` is only required when no entry supplies `shunt_ohm`. `benchpod wiring save`
+checks the key: `chip` and `addr` (a number, 64 is 0x40) are required; `shunt_ohm` is required
+except for the ina260; `channel` is for the ina3221 (1-3); `sda`/`scl` (LA 1-14, default the profile's
+`i2c_sda`/`i2c_scl`) must be the same pair for all monitors; `averaging`, `conversion_time` (seconds,
+at most 0.01) and `max_current` (amps) are optional; (`addr`, `channel`) and names are unique.
+
+```json
+"monitors": [
+  {"chip": "ina226", "addr": 64, "shunt_ohm": 10.0, "name": "dut", "sda": 13, "scl": 14,
+   "averaging": 16, "conversion_time": 0.0011, "max_current": 0.001}
+]
+```
+
+```bash
+benchpod expansion ina226                  # reads every ina226 entry of the profile
+benchpod expansion ina226 --addr 0x40 --seconds 5
+```
+
 | Flag        | Default | Purpose                                                             |
 |-------------|---------|---------------------------------------------------------------------|
 | `--addr`    | (the chip's first address) | The 7-bit address, or several for chips on one bus: `0x20,0x21`. |
@@ -1781,6 +1827,12 @@ benchpod expansion mcp23017 --addr 0x20,0x21 --pullups external --json
 | `--hz`      | (the chip's limit) | SCL rate when a session is opened: 400 kHz, or 100 kHz for the PCF8574. |
 | `--pullups` | `pod`   | `pod` (the pod's pull-ups on LA1-LA6) or `external` (the breakout's). |
 | `--json`    | `false` | Print JSON.                                                         |
+| `--shunt`   | (required for INA chips) | INA monitors: the shunt resistor in ohms (the INA260 has its own 2 mohm). |
+| `--channel` | `1`     | ina3221: channel 1-3.                                               |
+| `--seconds` | `0`     | INA monitors: measure this long (mean, min, max); 0 is one reading. |
+| `--averaging` | `16`  | INA monitors: conversions averaged per result: 1, 4, 16, 64, 128, 256, 512 or 1024 (ina219: 1-128). |
+| `--conversion-time` | `1.1ms` | INA monitors: per shunt and bus conversion, the nearest the chip has (50µs to 8.2ms). |
+| `--max-current` | (chip default) | INA monitors: largest current in amps (`0.001`): ina219, ina228 and ina238 pick the narrowest range covering it. |
 
 ### `benchpod flash`
 
@@ -1800,7 +1852,7 @@ and flashed by the local OpenOCD. Both need `benchpod login` or `BENCHPOD_API_KE
 
 ```bash
 benchpod flash --connection embeddedci:bench-1 --repo acme/firmware --ref main
-benchpod flash --build 3f9c2a1e-... --target-power 1
+benchpod flash --build 3f9c2a1e-... --target-power 5v
 ```
 
 Without `--artifact` the build's `.elf` is flashed, else its `.hex`, else its `.bin`.
@@ -1827,7 +1879,7 @@ embeddedci.com always verifies and resets: `--no-verify`, `--no-reset`,
 | `--no-verify`              | off     | Do not verify after programming.                                        |
 | `--no-reset`               | off     | Do not reset the target after programming.                              |
 | `--keep-reset-init`        | off     | Keep the target config's reset-init clock boost (cleared by default because it glitches the link). |
-| `--target-power`           | (none)  | Turn on a target power eFuse first: `1` (internal 5 V) or `2` (external). |
+| `--target-power`           | (none)  | Switch a target power supply on first: `5v` (the pod's 5 V), `external`, or on a BenchPod v4 `3v3` or `1v8`. `1`, `2` and `internal` still work but warn. Server-side flashes take `5v` and `external` only. |
 | `--openocd`                | (`PATH`) | Path to the `openocd` binary.                                          |
 | `--command`, `-c`          | (none)  | Extra OpenOCD command, repeatable, appended last.                       |
 | `--openocd-arg`            | (none)  | Extra raw OpenOCD argument, repeatable, appended last.                  |
@@ -1956,7 +2008,7 @@ the pod refuses it. A pod without the feature gets "needs firmware 4.0.3".
 
 | Flag     | Default | Purpose                                                              |
 |----------|---------|----------------------------------------------------------------------|
-| `--port` | `usb_a` on a pod with the USB-A host port (board v3r4 or later), else `usb_c` | `usb_a`, the USB-A host port (the board's own cable), or `usb_c`, the pod's USB-C connector through a breakout (D+, D- and GND to the board, 5 V from a supply into the pod's VBUS). Only with `on`. |
+| `--port` | `usb_a` on a pod with the USB-A host port (board v4 or later), else `usb_c` | `usb_a`, the USB-A host port (the board's own cable), or `usb_c`, the pod's USB-C connector through a breakout (D+, D- and GND to the board, 5 V from a supply into the pod's VBUS). Only with `on`. |
 | `--json` | off     | Print the pod's reply as JSON.                                       |
 
 ```bash
@@ -2031,7 +2083,7 @@ Check the USB firmware of the board on the pod's USB host port: what a computer 
 | `abort`     | Stops a running check; the bus and eFuse 1 are put back. |
 
 `enumerate`, `power`, `suspend` and `replug` switch eFuse 1 or measure its current, so wire the
-board's USB VBUS to eFuse 1 (the internal 5 V rail) and switch it on first (the web app, the SDK's
+board's USB VBUS to eFuse 1 (the 5 V supply) and switch it on first (the web app, the SDK's
 `bp.power_on`, or a `power_on` step of `benchpod ci`); the currents are the board's own draw. If USB host mode is off, `usb-check` starts it and
 says so, waits for the board, shows the progress and prints the result. It exits non-zero when the
 check fails or stops early, aborts the check on Ctrl-C or when the deadline runs out, and leaves
@@ -2103,7 +2155,7 @@ built into the CLI (a copy of the SDK's `detect_ids.json`, refreshed by
 
 `swd`, `jtag` and `usb` only read. The programmer and ESP32 probes put the chip into programming
 mode and reset it ("invasive"); `--no-invasive` leaves them out. Nothing is probed while target
-power is off (the profile's `efuse` rail, else either rail), and a pin that another function
+power is off (the profile's supply, else the 5 V or external one), and a pin that another function
 owns (a UART, a GPIO, a sensor: see `benchpod la pins`) is skipped. SWD and JTAG on a pod without
 the `dap_id` feature are listed as skipped with "needs pod firmware with dap_id"; update the pod
 with `benchpod flash-self`.
@@ -2528,7 +2580,7 @@ Set the LAN policy (cloud with an owner or admin role, or USB).
 ### `benchpod wiring`
 
 The wiring profiles stored on the pod: which DUT signal is on which LA channel, the I/O voltage,
-the power rail. A pod with current firmware keeps up to 16 named profiles (4096 bytes of JSON each,
+the target power supply. A pod with current firmware keeps up to 16 named profiles (4096 bytes of JSON each,
 16 KB in all), one of them its default; the SDK, the MCP server, the web app and these commands all
 see the same ones. Works over the network and through embeddedci.com. Without a subcommand it prints
 the default profile (or `--wiring-profile`). Commands that take pins fill in the ones you leave out
@@ -2536,7 +2588,15 @@ from that profile. Older firmware keeps one profile on embeddedci.com instead; t
 say to update the pod.
 
 A profile is schema version 2: what it does not set is undefined (that pin is not wired, no I/O
-voltage, no rail), and a command that needs it says which flag to pass. No flags.
+voltage, no supply), and a command that needs it says which flag to pass. No flags.
+
+The profile's target power output is its `supply` key: `"5v"` (the pod's 5 V), `"external"` (your
+own supply), and on a BenchPod v4 `"3v3"` or `"1v8"` (the switched J1 pins 17 and 18). Profiles
+from older firmware have an `efuse` key (`1` is `5v`, `2` is `external`), which is still read. The
+pod refuses `3v3` and `1v8` on a board without them when you save (`BP0089`). `benchpod ci` follows
+the profile's supply: `power_on`, `power_off`, `power_cycle` and the flash's power-up switch it, with
+`supply` (firmware 4.0.7 and later) or `efuse` (older firmware). The 3.3 V and 1.8 V supplies have no
+current monitor, so a `measure_power` step on a profile with one of them fails and says so.
 
 ### `benchpod wiring list`
 
@@ -2643,6 +2703,11 @@ pod's console `lan-tls` or the web app's pod Settings.
 | Flag       | Default | Purpose                                                   |
 |------------|---------|-----------------------------------------------------------|
 | `--sha256` | (none)  | Only trust a certificate with this SHA-256.               |
+| `--keep-old` | `false` | Keep the current pin and add the certificate as a second one (`sha256_next`), for a rotation in advance. It becomes the pin when the pod presents it. With `--sha256` the pod need not present it yet. |
+
+A pin also records the highest TLS version the pod has used (`tls`: `1.3`). After that, a
+connection to the pod with an older version fails; `lan-tls forget` clears it if the pod was set
+back to older firmware on purpose.
 
 ### `benchpod lan-tls forget`
 
@@ -2719,6 +2784,27 @@ setting as the console's `log` command. Any connection may read or set it.
 ```bash
 benchpod log-level          # Console log level of the pod at ...: info
 benchpod log-level debug
+```
+
+### `benchpod reboot`
+
+Restart the pod. A soft reboot (the default) restarts its processor: the DAC and control
+loop stop, the DUT supplies switch off, and the pod keeps its settings. A hard reboot
+(`--hard`) would power-cycle the pod, but no pod has that circuit yet, so the pod refuses
+with `BP0093`; unplug its power instead. The command waits until the pod answers again and
+prints one line. A reply or a dropped connection right after sending counts as success.
+Works over Ethernet, Wi-Fi, `usb`, `usb:<name>` and `embeddedci:<name>`. Needs a firmware
+with the `reboot` command.
+
+| Flag        | Default | Purpose                                                      |
+|-------------|---------|--------------------------------------------------------------|
+| `--soft`    | (on)    | Restart the processor. Cannot be combined with `--hard`.     |
+| `--hard`    |         | Power-cycle the pod. Refused with `BP0093` on every pod today. |
+| `--no-wait` |         | Return as soon as the pod has taken the reboot.              |
+
+```bash
+benchpod reboot            # Pod at 192.168.1.150:8080 rebooted (soft), firmware 4.0.7.
+benchpod reboot --no-wait  # Reboot (soft) sent to the pod at 192.168.1.150:8080.
 ```
 
 ### `benchpod sig-policy`

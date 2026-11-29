@@ -12,7 +12,10 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -153,5 +156,114 @@ func TestAutoFallsBackOnlyWithoutPin(t *testing.T) {
 	}
 	if !pinned(p.tlsAddr) {
 		t.Fatal("a pin for the pod is keyed by its TLS address")
+	}
+}
+
+func TestSecondPinIsPromotedWhenThePodPresentsIt(t *testing.T) {
+	PinStorePath = filepath.Join(t.TempDir(), "known_pods.json")
+	defer func() { PinStorePath = "" }()
+	addr, cert, rotate := tlsPod(t)
+	ctx := context.Background()
+	c := &Client{Addr: addr, TLS: TLSOn, DialTimeout: 2 * time.Second}
+	if _, err := c.Command(ctx, map[string]any{"cmd": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	rotate()
+	next, err := PeerCertificate(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetNextPinFingerprint(addr, Fingerprint(next)); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := GetPin(addr); p.SHA256 != Fingerprint(cert) || p.Next != Fingerprint(next) {
+		t.Fatalf("pin = %+v, want the old one kept and the new one as next", p)
+	}
+	if _, err := c.Command(ctx, map[string]any{"cmd": "ping"}); err != nil {
+		t.Fatalf("the pod presents the second pin: %v", err)
+	}
+	if p, _ := GetPin(addr); p.SHA256 != Fingerprint(next) || p.Next != "" {
+		t.Fatalf("pin = %+v, want the second one promoted and sha256_next dropped", p)
+	}
+}
+
+func TestPinFileKeepsFieldsOfOtherWriters(t *testing.T) {
+	PinStorePath = filepath.Join(t.TempDir(), "known_pods.json")
+	defer func() { PinStorePath = "" }()
+	body := `{"version":1,"pods":{"10.0.0.9:8443":{"sha256":"` + strings.Repeat("a", 64) + `","tls":"1.3","sdk_note":{"x":1}}}}`
+	if err := os.WriteFile(PinStorePath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetNextPinFingerprint("10.0.0.9:8443", strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPinFingerprint("10.0.0.9:8443", strings.Repeat("c", 64), "s"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(PinStorePath)
+	if !strings.Contains(string(data), `"sdk_note"`) || !strings.Contains(string(data), `"tls": "1.3"`) {
+		t.Fatalf("fields of another writer were lost:\n%s", data)
+	}
+}
+
+func TestTLSDowngradeIsRefusedOnceTheVersionWasSeen(t *testing.T) {
+	PinStorePath = filepath.Join(t.TempDir(), "known_pods.json")
+	defer func() { PinStorePath = "" }()
+	_, cert, _ := tlsPod(t)
+	if err := checkPin("10.0.0.5:8443", cert, tls.VersionTLS12); err != nil {
+		t.Fatalf("first use over 1.2: %v", err)
+	}
+	if p, _ := GetPin("10.0.0.5:8443"); p.TLS != "" {
+		t.Fatalf("tls = %q after a 1.2 handshake, want none", p.TLS)
+	}
+	if err := checkPin("10.0.0.5:8443", cert, tls.VersionTLS13); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := GetPin("10.0.0.5:8443"); p.TLS != "1.3" {
+		t.Fatalf("tls = %q, want 1.3", p.TLS)
+	}
+	var dg *TLSDowngradeError
+	if err := checkPin("10.0.0.5:8443", cert, tls.VersionTLS12); !errors.As(err, &dg) {
+		t.Fatalf("1.2 after 1.3: err = %v, want a TLSDowngradeError", err)
+	}
+}
+
+func TestResetHandshakeIsRetriedThenNamed(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepts atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepts.Add(1)
+			_ = c.(*net.TCPConn).SetLinger(0) // close sends a reset, like the pod's abort
+			c.Close()
+		}
+	}()
+	PinStorePath = filepath.Join(t.TempDir(), "known_pods.json")
+	defer func() { PinStorePath = "" }()
+	c := &Client{Addr: ln.Addr().String(), TLS: TLSOn, DialTimeout: 2 * time.Second}
+	start := time.Now()
+	_, err = c.Command(context.Background(), map[string]any{"cmd": "ping"})
+	var refused *TLSRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want a TLSRefusedError", err)
+	}
+	// One and three retries. A reset that lands before connect() returns is retried by the
+	// TCP dialer too, so one attempt may count twice.
+	if n := accepts.Load(); n < 4 || n > 5 {
+		t.Fatalf("%d connection attempts, want 4 or 5 (one and three retries)", n)
+	}
+	if el := time.Since(start); el < 1000*time.Millisecond || el > 3*time.Second {
+		t.Fatalf("took %v, want about 1.4 s of waits (200+400+800 ms, jittered)", el)
+	}
+	if !strings.Contains(err.Error(), "3 TLS clients") {
+		t.Fatalf("message %q does not name the cause", err)
 	}
 }

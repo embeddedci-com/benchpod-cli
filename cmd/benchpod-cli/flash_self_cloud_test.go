@@ -26,6 +26,7 @@ type otaServer struct {
 	phases []map[string]any            // what successive GET .../ota return (the last repeats)
 
 	query, sig string
+	sig2       string
 	body       []byte
 	gets       int
 	aborts     int
@@ -48,6 +49,7 @@ func (o *otaServer) start() *serverapi.Client {
 				return
 			}
 			o.query, o.sig = r.URL.RawQuery, r.Header.Get(serverapi.OTASignatureHeader)
+			o.sig2 = r.Header.Get(serverapi.OTASignature2Header)
 			o.body, _ = io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"job_id":"j1","phase":"streaming","live":true}`))
