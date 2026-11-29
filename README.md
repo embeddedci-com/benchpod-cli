@@ -2827,8 +2827,8 @@ Same as `benchpod sig-policy`.
 ### `benchpod sig-lock`
 
 Show the pod's signature lock, or set one of its two locks (firmware with the `sig_lock`
-feature). Both locks cannot be undone in software: only a USB DFU install of a release file
-(which erases the flash) clears them. With no flags it prints the policy (`pq-required` or
+feature). No command over the network undoes them: only `sig-lock clear confirm` on the pod's
+USB serial console clears them (someone at the pod). A USB DFU install does not clear them. With no flags it prints the policy (`pq-required` or
 `format1-allowed`) and the signing keys the pod knows, with revoked ones marked.
 
 - `--require-pq`: from now on the pod accepts only format 2 manifests (`.sig2`). The pod

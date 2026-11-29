@@ -15,8 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// sig-lock: the pod's {"cmd":"sig_lock"} (feature sig_lock). Two locks that only a USB DFU
-// install clears: only format 2 manifests (.sig2), and revoking a signing key. Both need a
+// sig-lock: the pod's {"cmd":"sig_lock"} (feature sig_lock). Two locks that no network command
+// undoes (only the pod's USB serial console clears them): only format 2 manifests (.sig2), and revoking a signing key. Both need a
 // confirm word, which the CLI asks for (or --yes for scripts).
 
 const (
@@ -55,8 +55,9 @@ func newSigLockCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sig-lock",
 		Short: "Show or tighten the pod's signature lock (format 2 only, key revocation)",
-		Long: "Show the pod's signature lock, or set one of its two locks. Both cannot be undone in\n" +
-			"software: only a USB DFU install of a release file (which erases the flash) clears them.\n\n" +
+		Long: "Show the pod's signature lock, or set one of its two locks. No command over the network\n" +
+			"undoes them: only `sig-lock clear confirm` on the pod's USB serial console clears them.\n" +
+			"A USB DFU install does not.\n\n" +
 			"  benchpod sig-lock                                    show the policy and the keys\n" +
 			"  benchpod sig-lock --require-pq [--force]             accept only format 2 manifests (.sig2)\n" +
 			"  benchpod sig-lock --revoke <id> --kind <kind>        refuse a signing key for good\n\n" +
@@ -136,7 +137,7 @@ func runSigLock(g *globalFlags, o sigLockOpts, in io.Reader, out, warn io.Writer
 		if word == confirmRevoke {
 			what = fmt.Sprintf("Signing key %s (%s) will be refused from now on.", req["revoke"], req["kind"])
 		}
-		fmt.Fprintf(warn, "%s\nOnly a USB DFU install of a release file (it erases the flash) undoes this.\nType %s to continue: ", what, word)
+		fmt.Fprintf(warn, "%s\nOnly `sig-lock clear confirm` on the pod's USB serial console undoes this (a DFU install does not).\nType %s to continue: ", what, word)
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if strings.TrimSpace(line) != word {
 			return errors.New("sig-lock: aborted, nothing was changed")
