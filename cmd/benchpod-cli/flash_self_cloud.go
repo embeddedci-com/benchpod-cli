@@ -21,7 +21,7 @@ import (
 //
 // It needs an organization owner or admin (API keys: the benchpod:admin scope), the pod online on
 // embeddedci.com and no other session holding its lease. The pod's signature policy applies as on
-// any other path: the image's .sig goes with it when there is one.
+// any other path: the image's .sig (and .sig2) go with it when there is one.
 
 // Seams for tests: how often the job is read, and how long a dry run's abort may take.
 var (
@@ -117,6 +117,8 @@ func runFlashSelfCloud(g *globalFlags, f *flashSelfFlags, changed func(string) b
 		if sig.Forwardable() {
 			req.Signature = sig.Manifest.Raw
 		}
+		// The server picks: the .sig2 for a pod that takes format 2, the .sig for any other.
+		req.Signature2 = checkFirmwareSig2(interrupted, location, file)
 		req.Image = image
 		fmt.Fprintf(os.Stderr, "flash-self: uploading %d KB to embeddedci.com\n", (len(image)+1023)/1024)
 		if !f.skipBlobs {

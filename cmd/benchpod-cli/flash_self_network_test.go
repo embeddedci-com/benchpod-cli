@@ -32,9 +32,15 @@ type fwNetPod struct {
 	blobErr string // error reply to blob_status (default "unknown cmd": blobs built in)
 	staged  []byte
 	sha     string
-	state   string
-	reqs    []string
-	written []byte
+	// Format 2 (features rev 24): the status announces featuresRev, the begin's sig is kept in
+	// beginSig, data past the image's size lands in tail, and pqErr fails ota_end.
+	featuresRev int
+	beginSig    string
+	tail        []byte
+	pqErr       string
+	state       string
+	reqs        []string
+	written     []byte
 }
 
 func (p *fwNetPod) start() string {
@@ -78,7 +84,11 @@ func (p *fwNetPod) handle(req map[string]any) (string, bool) {
 	p.reqs = append(p.reqs, cmd)
 	switch cmd {
 	case "status":
-		return okReply(map[string]any{"version": p.version, "flash_kb": p.flashKB, "gateware": 48}), false
+		st := map[string]any{"version": p.version, "flash_kb": p.flashKB, "gateware": 48}
+		if p.featuresRev > 0 {
+			st["features_rev"], st["gateware"] = p.featuresRev, 68
+		}
+		return okReply(st), false
 	case "identity_public":
 		return okReply(map[string]any{"public": "pubkey-1"}), false
 	case "blob_status":
@@ -95,12 +105,26 @@ func (p *fwNetPod) handle(req map[string]any) (string, bool) {
 		}
 		p.staged = make([]byte, int(req["size"].(float64)))
 		p.sha, p.state = req["sha256"].(string), "receiving"
+		p.beginSig, _ = req["sig"].(string)
+		p.tail = nil
 	case "ota_data":
 		raw, _ := base64.RawURLEncoding.DecodeString(req["data"].(string))
-		copy(p.staged[int(req["offset"].(float64)):], raw)
+		off := int(req["offset"].(float64))
+		if off >= len(p.staged) {
+			if off-len(p.staged) != len(p.tail) {
+				return errReply("offset out of order"), false
+			}
+			p.tail = append(p.tail, raw...)
+			break
+		}
+		copy(p.staged[off:], raw)
 	case "ota_end":
 		sum := sha256.Sum256(p.staged)
 		p.state = "verified"
+		if p.pqErr != "" {
+			p.state, p.staged = "error", nil
+			return okReply(map[string]any{"state": "error", "error": p.pqErr}), false
+		}
 		if p.corrupt || hex.EncodeToString(sum[:]) != p.sha {
 			p.state, p.staged = "error", nil
 			return okReply(map[string]any{"state": "error", "error": "sha256 mismatch"}), false

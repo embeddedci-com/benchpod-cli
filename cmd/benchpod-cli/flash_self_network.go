@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/serialconsole"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 )
@@ -43,6 +44,16 @@ type podStatusInfo struct {
 	Version  string          `json:"version"`
 	FlashKB  int             `json:"flash_kb"`
 	Gateware json.RawMessage `json:"gateware"`
+	raw      json.RawMessage // the whole reply, for the features table
+}
+
+// podTakesSigFormat2 says whether the pod takes format 2 firmware manifests (.sig2).
+func podTakesSigFormat2(st podStatusInfo) bool {
+	if len(st.raw) == 0 {
+		return false
+	}
+	ok, err := features.Has(st.raw, "ota_sig_format2")
+	return err == nil && ok
 }
 
 func (s podStatusInfo) gateware() int {
@@ -63,7 +74,7 @@ func (s podStatusInfo) gateware() int {
 func lanVersions(ctx context.Context, lan lanSession) (podVersions, podStatusInfo) {
 	var v podVersions
 	var st podStatusInfo
-	if lan.cmd(ctx, map[string]any{"cmd": "status"}, &st) == nil {
+	if lan.cmd(ctx, map[string]any{"cmd": "status"}, &st.raw) == nil && json.Unmarshal(st.raw, &st) == nil {
 		v.Version = strings.TrimPrefix(st.Version, "v")
 		v.Gateware = st.gateware()
 	}
@@ -93,14 +104,16 @@ func networkFlashAddr(g *globalFlags) (string, error) {
 	return spec.Addr, nil
 }
 
-// uploadFirmwareLAN stages image on the pod and commits it. The commit's reply is best effort:
+// uploadFirmwareLAN stages image on the pod and commits it. manifest is a .sig (128 bytes), a
+// .sig2 (1,588 bytes: its head goes in ota_begin, the rest after the image) or nil. The commit's reply is best effort:
 // the pod writes its flash and restarts right after acknowledging, so a connection that drops
 // there is the expected end, not a failure.
 func uploadFirmwareLAN(ctx context.Context, lan lanSession, image, manifest []byte, progress func(done, total int)) error {
 	sum := sha256.Sum256(image)
 	begin := map[string]any{"cmd": "ota_begin", "size": len(image), "sha256": hex.EncodeToString(sum[:])}
-	if len(manifest) == serialconsole.ManifestLen {
-		begin["sig"] = base64.RawURLEncoding.EncodeToString(manifest)
+	head, tail := splitManifest(manifest)
+	if head != nil {
+		begin["sig"] = base64.RawURLEncoding.EncodeToString(head)
 	}
 	var st otaSession
 	if err := lan.cmd(ctx, begin, &st); err != nil {
@@ -114,16 +127,14 @@ func uploadFirmwareLAN(ctx context.Context, lan lanSession, image, manifest []by
 			_ = lan.cmd(ctx, map[string]any{"cmd": "ota_abort"}, nil)
 		}
 	}
-	for off := 0; off < len(image); off += lanBlobChunk {
-		end := min(off+lanBlobChunk, len(image))
-		if err := lan.cmd(ctx, map[string]any{"cmd": "ota_data", "offset": off,
-			"data": base64.RawURLEncoding.EncodeToString(image[off:end])}, nil); err != nil {
-			abort()
-			return fmt.Errorf("send at byte %d: %w", off, err)
-		}
-		if progress != nil {
-			progress(end, len(image))
-		}
+	if err := sendOTAData(ctx, lan, image, 0, progress); err != nil {
+		abort()
+		return fmt.Errorf("send %w", err)
+	}
+	// Format 2: the manifest's post-quantum part follows the image in the same stream.
+	if err := sendOTAData(ctx, lan, tail, len(image), nil); err != nil {
+		abort()
+		return fmt.Errorf("send the post-quantum signature part %w", err)
 	}
 	if err := lan.cmd(ctx, map[string]any{"cmd": "ota_end"}, &st); err != nil {
 		abort()
@@ -231,6 +242,11 @@ func runFlashSelfNetwork(g *globalFlags, f *flashSelfFlags, changed func(string)
 	var manifest []byte
 	if sig.Forwardable() {
 		manifest = sig.Manifest.Raw
+	}
+	if podTakesSigFormat2(st) {
+		if m2 := checkFirmwareSig2(ctx, location, file); m2 != nil {
+			manifest = m2
+		}
 	}
 
 	lan, err = openLAN(ctx, addr)

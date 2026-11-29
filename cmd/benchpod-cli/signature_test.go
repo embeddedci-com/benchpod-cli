@@ -155,20 +155,20 @@ func TestBlobSignature(t *testing.T) {
 	ctx := context.Background()
 
 	var m []byte
-	out := captureStderr(t, func() { m = checkBlobSignature(ctx, src, e, images["blob"]) })
+	out := captureStderr(t, func() { m = checkBlobSignature(ctx, src, e, images["blob"], false) })
 	if m != nil || out != "blobs: gw1 signature: none (no blob-gw1.bin.sig next to it)\n" {
 		t.Fatalf("%x %q", m, out)
 	}
 
 	writeFile(t, filepath.Join(dir, "blob-gw1.bin.sig"), sigs["good gateware blob"])
-	out = captureStderr(t, func() { m = checkBlobSignature(ctx, src, e, images["blob"]) })
+	out = captureStderr(t, func() { m = checkBlobSignature(ctx, src, e, images["blob"], false) })
 	if !bytes.Equal(m, sigs["good gateware blob"]) || !strings.HasPrefix(out, "blobs: gw1 signature: ok (dev key") {
 		t.Fatalf("%x %q", m, out)
 	}
 
 	// The same manifest on the gw0 slot is for the wrong target.
 	e0 := blobEntry{Name: "gw0", File: "blob-gw1.bin"}
-	out = captureStderr(t, func() { m = checkBlobSignature(ctx, src, e0, images["blob"]) })
+	out = captureStderr(t, func() { m = checkBlobSignature(ctx, src, e0, images["blob"], false) })
 	if m != nil || !strings.HasPrefix(out, "blobs: warning: gw0 signature check failed (target, dev key") ||
 		!strings.Contains(out, "installing anyway") {
 		t.Fatalf("%x %q", m, out)
@@ -176,7 +176,7 @@ func TestBlobSignature(t *testing.T) {
 
 	writeFile(t, filepath.Join(dir, "blob-gw1.bin.sig"), sigs["other key"])
 	out = captureStderr(t, func() {
-		m = checkBlobSignature(ctx, src, blobEntry{Name: "firmware", File: "blob-gw1.bin"}, images["blob"])
+		m = checkBlobSignature(ctx, src, blobEntry{Name: "firmware", File: "blob-gw1.bin"}, images["blob"], false)
 	})
 	if m == nil || !strings.Contains(out, "unknown-key") {
 		t.Fatalf("an unknown-key manifest should still go to the pod: %x %q", m, out)

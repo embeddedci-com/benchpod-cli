@@ -21,7 +21,11 @@ import (
 // readSig reads the .sig that goes with name in src. Without one it returns nil and why, for
 // the "none" line.
 func readSig(ctx context.Context, src blobSource, name string) ([]byte, string) {
-	sigName := name + ".sig"
+	return readSigFile(ctx, src, name+".sig")
+}
+
+// readSigFile reads sigName (a .sig or .sig2) in src. Without it, nil and why.
+func readSigFile(ctx context.Context, src blobSource, sigName string) ([]byte, string) {
 	if isHTTPURL(src.base) {
 		body, err := httpGet(ctx, strings.TrimRight(src.base, "/")+"/"+sigName)
 		if err != nil {
@@ -73,8 +77,49 @@ func checkFirmwareSignature(ctx context.Context, location, file string) fwsign.R
 	src, name := sigSourceOf(location)
 	sig, why := readSig(ctx, src, name)
 	r := fwsign.Check(sig, image, fwsign.TargetFirmware)
+	if r.Manifest != nil && r.Manifest.Format != 1 {
+		r = fwsign.Report{Result: fwsign.ResultFormat} // a .sig2 renamed .sig: not for format 1 pods
+	}
 	fmt.Fprintln(os.Stderr, "flash-self: "+signatureLine(r, why, "flashing anyway"))
 	return r
+}
+
+// checkFirmwareSig2 checks the format 2 manifest (.sig2) next to the image, for a pod that takes
+// format 2 (feature ota_sig_format2). It returns the whole .sig2 to send, or nil when there is
+// none or this host found it wrong: then the .sig goes as before. Releases publish a .sig2 only
+// once they are signed with a post-quantum key, so a missing one says nothing.
+func checkFirmwareSig2(ctx context.Context, location, file string) []byte {
+	image, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	src, name := sigSourceOf(location)
+	sig, _ := readSigFile(ctx, src, name+".sig2")
+	if sig == nil {
+		return nil
+	}
+	r := fwsign.Check(sig, image, fwsign.TargetFirmware)
+	if r.Manifest != nil && r.Manifest.Format != 2 {
+		r = fwsign.Report{Result: fwsign.ResultFormat}
+	}
+	if !r.Forwardable() {
+		fmt.Fprintln(os.Stderr, "flash-self: "+strings.Replace(signatureLine(r, "", "sending the .sig instead"), "signature", ".sig2 signature", 1))
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, "flash-self: .sig2 "+signatureLine(r, "", ""))
+	return r.Manifest.Bytes()
+}
+
+// splitManifest is a manifest for ota_begin's sig (the 128-byte head; nil when there is none)
+// and, for format 2, the post-quantum part that follows the image in the data stream.
+func splitManifest(manifest []byte) (head, tail []byte) {
+	switch len(manifest) {
+	case fwsign.ManifestLen:
+		return manifest, nil
+	case fwsign.Manifest2Len:
+		return manifest[:fwsign.ManifestLen], manifest[fwsign.ManifestLen:]
+	}
+	return nil, nil
 }
 
 // sigSourceOf splits a firmware location (a path or URL) into its directory and file name.
@@ -87,11 +132,23 @@ func sigSourceOf(location string) (blobSource, string) {
 }
 
 // checkBlobSignature checks one blob before it is installed and prints the result. It returns
-// the manifest to hand to the pod: nil when there is none or this host found it wrong.
-func checkBlobSignature(ctx context.Context, src blobSource, e blobEntry, data []byte) []byte {
+// the manifest to hand to the pod: nil when there is none or this host found it wrong. With
+// format2 (the pod has ota_sig_format2) a good .sig2 wins over the .sig; bridge images stay
+// format 1 (the bridge checks its manifest itself).
+func checkBlobSignature(ctx context.Context, src blobSource, e blobEntry, data []byte, format2 bool) []byte {
 	target, ok := fwsign.TargetByName(e.Name)
 	if !ok {
 		return nil
+	}
+	if format2 && target != fwsign.TargetBridge {
+		if sig2, _ := readSigFile(ctx, src, e.File+".sig2"); sig2 != nil {
+			r := fwsign.Check(sig2, data, target)
+			if r.Forwardable() && r.Manifest.Format == 2 {
+				fmt.Fprintln(os.Stderr, "blobs: "+e.Name+" .sig2 "+signatureLine(r, "", ""))
+				return r.Manifest.Bytes()
+			}
+			fmt.Fprintln(os.Stderr, "blobs: warning: "+e.Name+" .sig2 is not usable ("+r.Result+"); sending the .sig instead")
+		}
 	}
 	sig, why := readSig(ctx, src, e.File)
 	r := fwsign.Check(sig, data, target)
@@ -102,7 +159,7 @@ func checkBlobSignature(ctx context.Context, src blobSource, e blobEntry, data [
 		line = e.Name + " " + line
 	}
 	fmt.Fprintln(os.Stderr, "blobs: "+line)
-	if !r.Forwardable() {
+	if !r.Forwardable() || r.Manifest.Format != 1 {
 		return nil
 	}
 	return r.Manifest.Raw

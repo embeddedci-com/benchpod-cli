@@ -213,6 +213,7 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 		return nil, nil
 	}
 	todo = espLast(todo)
+	format2 := takesSigFormat2(ctx, console)
 	var done []blobEntry
 	reloaded := false
 	reload := func() {
@@ -229,7 +230,7 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 		if err != nil {
 			return done, err
 		}
-		manifest := checkBlobSignature(ctx, src, e, data) // report only
+		manifest := checkBlobSignature(ctx, src, e, data, format2) // report only
 		fmt.Fprintf(os.Stderr, "blobs: installing %s (%d KB) through %s...\n", e.Name, (e.Size+1023)/1024, console.Via())
 		last := -1
 		start := time.Now()
