@@ -210,16 +210,26 @@ func fakeLANPodByCmd(t *testing.T, replies map[string]string) string {
 			if err != nil {
 				return
 			}
-			line, _ := bufio.NewReader(conn).ReadString('\n')
-			var req map[string]any
-			_ = json.Unmarshal([]byte(line), &req)
-			cmd, _ := req["cmd"].(string)
-			reply, ok := replies[cmd]
-			if !ok {
-				reply = replies[""]
-			}
-			_, _ = io.WriteString(conn, reply+"\n")
-			conn.Close()
+			// Like the real pod, answer every line of a connection (the API probe sends status
+			// and then the command on one connection).
+			go func() {
+				defer conn.Close()
+				rd := bufio.NewReader(conn)
+				for {
+					line, err := rd.ReadString('\n')
+					if err != nil {
+						return
+					}
+					var req map[string]any
+					_ = json.Unmarshal([]byte(line), &req)
+					cmd, _ := req["cmd"].(string)
+					reply, ok := replies[cmd]
+					if !ok {
+						reply = replies[""]
+					}
+					_, _ = io.WriteString(conn, reply+"\n")
+				}
+			}()
 		}
 	}()
 	return ln.Addr().String()

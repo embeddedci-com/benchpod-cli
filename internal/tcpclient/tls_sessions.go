@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -17,7 +18,10 @@ import (
 // session's secret, so the file is as private as the sign-in token next to it. Entries older than
 // the pod's ticket lifetime are dropped.
 
-const ticketLifetime = time.Hour // the pod's ALTCP_MBEDTLS_SESSION_TICKET_TIMEOUT_SECONDS
+// ticketLifetime is how long a saved ticket is used: shorter than the pod's own ticket lifetime
+// (ALTCP_MBEDTLS_SESSION_TICKET_TIMEOUT_SECONDS, one hour), because a ticket on disk is a
+// resumption secret. A run after a longer pause pays one full handshake and saves a fresh ticket.
+const ticketLifetime = 15 * time.Minute
 
 type savedSession struct {
 	Ticket string `json:"ticket"` // base64
@@ -46,6 +50,10 @@ func (c *fileSessionCache) load() (map[string]savedSession, string) {
 		return nil, ""
 	}
 	m := map[string]savedSession{}
+	if st, err := os.Stat(path); err == nil && !privateFile(st) {
+		_ = os.Remove(path) // readable by others: do not trust it, do not keep it
+		return m, path
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &m)
 	}
@@ -147,4 +155,10 @@ func forgetSessions() {
 			_ = os.Remove(path)
 		}
 	}
+}
+
+// privateFile reports whether st is closed to group and others (always true on Windows, where the
+// mode bits say nothing about access).
+func privateFile(st os.FileInfo) bool {
+	return runtime.GOOS == "windows" || st.Mode().Perm()&0o077 == 0
 }

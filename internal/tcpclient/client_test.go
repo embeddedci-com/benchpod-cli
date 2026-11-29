@@ -328,3 +328,40 @@ func TestDialRetryGivesUp(t *testing.T) {
 		t.Fatalf("gave up after %v, expected to bail within the ~200ms budget", elapsed)
 	}
 }
+
+func TestNextBackoffGrowsCapsAndJitters(t *testing.T) {
+	for _, prev := range []time.Duration{0, dialRetryBackoff, 400 * time.Millisecond, 5 * time.Second} {
+		base := prev
+		if base <= 0 {
+			base = dialRetryBackoff
+		}
+		if base > dialRetryBackoffMax {
+			base = dialRetryBackoffMax
+		}
+		for i := 0; i < 50; i++ {
+			d := nextBackoff(prev)
+			if d < base*3/4 || d > base*5/4 {
+				t.Fatalf("nextBackoff(%v) = %v, want within +/-25%% of %v", prev, d, base)
+			}
+		}
+	}
+}
+
+func TestDialWithRetryWaitsGrowBetweenAttempts(t *testing.T) {
+	// A closed port refuses at once, so the time spent is the sum of the waits: with a 100 ms
+	// start doubling, a 700 ms budget fits about three attempts, far fewer than a fixed 100 ms.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	start := time.Now()
+	_, err = dialWithRetry(context.Background(), "tcp", addr, 700*time.Millisecond, 100*time.Millisecond, dialRetryBackoff)
+	if err == nil {
+		t.Fatal("dialed a closed port")
+	}
+	if el := time.Since(start); el > 1200*time.Millisecond {
+		t.Fatalf("took %v for a 700 ms budget", el)
+	}
+}
