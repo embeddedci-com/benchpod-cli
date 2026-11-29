@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"strings"
 	"time"
@@ -41,7 +42,22 @@ const DefaultDialTimeout = 10 * time.Second
 const (
 	dialAttemptTimeout = 500 * time.Millisecond
 	dialRetryBackoff   = 100 * time.Millisecond
+	// dialRetryBackoffMax caps the growing wait between attempts. It stays well under the budget
+	// so a pod that comes back is found within about a second.
+	dialRetryBackoffMax = 1 * time.Second
 )
+
+// nextBackoff is the wait after a failed attempt: the previous wait doubled up to
+// dialRetryBackoffMax, spread by +/-25% so clients that failed together do not retry together.
+func nextBackoff(prev time.Duration) time.Duration {
+	if prev <= 0 {
+		prev = dialRetryBackoff
+	}
+	if prev > dialRetryBackoffMax {
+		prev = dialRetryBackoffMax
+	}
+	return prev*3/4 + time.Duration(rand.Int63n(int64(prev/2)+1))
+}
 
 // Client issues commands to a bench pod firmware over TCP. Each call opens a
 // short-lived connection (the firmware serves a single client at a time) and
@@ -246,6 +262,7 @@ func (c *Client) dialAndSend(ctx context.Context, req map[string]any) (net.Conn,
 func dialWithRetry(ctx context.Context, network, addr string, total, perAttempt, backoff time.Duration) (net.Conn, error) {
 	deadline := time.Now().Add(total)
 	var lastErr error
+	base := backoff // the waits grow from here (nextBackoff)
 	for {
 		attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
 		conn, err := (&net.Dialer{}).DialContext(attemptCtx, network, addr)
@@ -258,6 +275,10 @@ func dialWithRetry(ctx context.Context, network, addr string, total, perAttempt,
 		// Stop if the caller cancelled or we've spent the whole budget.
 		if ctx.Err() != nil {
 			return nil, &dialError{addr: addr, err: ctx.Err()}
+		}
+		backoff = nextBackoff(base)
+		if base < dialRetryBackoffMax {
+			base *= 2
 		}
 		if !time.Now().Add(backoff).Before(deadline) {
 			return nil, &dialError{addr: addr, err: lastErr}
