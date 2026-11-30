@@ -3,7 +3,6 @@ package tcpclient
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -114,7 +113,7 @@ func (s *Session) Broken() bool {
 
 // TLS reports whether the session's connection is a TLS one.
 func (s *Session) TLS() bool {
-	_, ok := s.conn.(*tls.Conn)
+	_, ok := s.conn.(connState)
 	return ok
 }
 

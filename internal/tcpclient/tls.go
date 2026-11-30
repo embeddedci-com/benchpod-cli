@@ -130,7 +130,7 @@ func planDial(addr string, mode TLSMode) dialPlan {
 }
 
 // dial connects to c.Addr as the TLS mode says, within budget. The returned connection is a
-// *tls.Conn or a *net.TCPConn; c.lastTLS records which.
+// *chunkedConn (a *tls.Conn that writes in pieces of at most 4 KB) or a *net.TCPConn; c.lastTLS records which.
 func (c *Client) dial(ctx context.Context, budget time.Duration) (net.Conn, error) {
 	var err error
 	for attempt := 0; ; attempt++ {
@@ -227,7 +227,7 @@ func (c *Client) handshake(ctx context.Context, raw net.Conn, addr string) (net.
 		return nil, &dialError{addr: addr, err: fmt.Errorf("TLS handshake: %w", err)}
 	}
 	c.lastTLS, c.lastAddr = true, addr
-	return conn, nil
+	return newChunkedConn(conn), nil
 }
 
 // LastDialTLS reports whether the Client's most recent connection used TLS.
