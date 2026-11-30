@@ -89,17 +89,27 @@ func TestProgPins(t *testing.T) {
 
 // progPod is a pod's prog_flash API: load_bin psram, then start/info run for `polls` status calls.
 type progPod struct {
-	mu     sync.Mutex
-	reqs   []map[string]any
-	staged int
-	id     string
-	result string
-	polls  int
-	left   int
-	phase  string
-	mv     int  // la_voltage
-	dirErr bool // BP0034 on info and start
-	rev    int  // features_rev in status (0: the pod has no features table, so no prog_named)
+	mu       sync.Mutex
+	reqs     []map[string]any
+	staged   int
+	id       string
+	result   string
+	polls    int
+	left     int
+	phase    string
+	mv       int    // la_voltage
+	dirErr   bool   // BP0034 on info and start
+	rev      int    // features_rev in status (0: the pod has no features table, so no prog_named)
+	warn     string // "warning" on start/info and every status
+	warnCode string
+}
+
+// warnFields adds the pod's pull-up warning to a prog_flash reply.
+func (p *progPod) warnFields(m map[string]any) map[string]any {
+	if p.warn != "" {
+		m["warning"], m["warning_code"] = p.warn, p.warnCode
+	}
+	return m
 }
 
 func (p *progPod) start(t *testing.T) string {
@@ -166,14 +176,14 @@ func (p *progPod) handle(req map[string]any) string {
 		}
 		p.left = p.polls
 		p.phase = "write"
-		return okReply(map[string]any{"started": true})
+		return okReply(p.warnFields(map[string]any{"started": true}))
 	case "status":
 		if p.left > 0 {
 			p.left--
-			return okReply(map[string]any{"running": true, "phase": p.phase, "done": 1, "total": 2})
+			return okReply(p.warnFields(map[string]any{"running": true, "phase": p.phase, "done": 1, "total": 2}))
 		}
 		var res any = p.result
-		return okReply(map[string]any{"running": false, "phase": p.phase, "done": 2, "total": 2, "id": p.id, "result": res})
+		return okReply(p.warnFields(map[string]any{"running": false, "phase": p.phase, "done": 2, "total": 2, "id": p.id, "result": res}))
 	}
 	return okReply(map[string]any{})
 }
@@ -439,6 +449,62 @@ func TestFlashProgFailures(t *testing.T) {
 	}
 	if _, err := runProg(t, g, progFlags("updi", "", progFlashFlags{data: "5"})); err == nil || !strings.Contains(err.Error(), "--file") {
 		t.Errorf("want the --file error, got %v", err)
+	}
+}
+
+const testPullUpWarning = "LA14 has no pull-up resistor on this board: the data line floats when released. Use a channel with a pull-up (la_pins shows them) or add a 10k pull-up on the target."
+
+func captureWarnings(t *testing.T) *strings.Builder {
+	t.Helper()
+	var b strings.Builder
+	old := progWarnOut
+	progWarnOut = &b
+	t.Cleanup(func() { progWarnOut = old })
+	return &b
+}
+
+func TestFlashProgPrintsThePodWarningOnceToStderr(t *testing.T) {
+	img := tmpImage(t, "fw.bin", make([]byte, 64))
+	pod := &progPod{id: "1e9422", result: "ok", polls: 2, mv: 3300, warn: testPullUpWarning, warnCode: "BP0099"}
+	g := progTestSetup(t, pod)
+	warned := captureWarnings(t)
+	out, err := runProg(t, g, progFlags("updi", img, progFlashFlags{data: "14"}))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// seen on info, start and every status, printed once
+	if want := "warning: " + testPullUpWarning + " (BP0099)\n"; warned.String() != want {
+		t.Fatalf("stderr: %q", warned.String())
+	}
+	if strings.Contains(out, "warning") {
+		t.Errorf("the warning belongs on stderr, not stdout: %s", out)
+	}
+}
+
+func TestFlashProgNoAnswerStillWarns(t *testing.T) {
+	img := tmpImage(t, "fw.bin", make([]byte, 64))
+	pod := &progPod{id: "", result: "no answer (wiring, power or I/O voltage). " + testPullUpWarning, mv: 3300, warn: testPullUpWarning}
+	g := progTestSetup(t, pod)
+	warned := captureWarnings(t)
+	_, err := runProg(t, g, progFlags("updi", img, progFlashFlags{data: "14"}))
+	if err == nil || !strings.Contains(err.Error(), "no answer") || !strings.Contains(err.Error(), "10k pull-up") {
+		t.Fatalf("error: %v", err)
+	}
+	if warned.String() != "warning: "+testPullUpWarning+"\n" { // no code from this firmware: no parentheses
+		t.Fatalf("stderr: %q", warned.String())
+	}
+}
+
+func TestFlashProgWithoutWarningFields(t *testing.T) {
+	img := tmpImage(t, "fw.bin", make([]byte, 64))
+	pod := &progPod{id: "1e9422", result: "ok", mv: 3300}
+	g := progTestSetup(t, pod)
+	warned := captureWarnings(t)
+	if out, err := runProg(t, g, progFlags("updi", img, progFlashFlags{data: "5"})); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if warned.String() != "" {
+		t.Fatalf("older firmware sends no warning: %q", warned.String())
 	}
 }
 

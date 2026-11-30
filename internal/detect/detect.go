@@ -50,6 +50,10 @@ type Result struct {
 	Findings []Finding `json:"findings"`
 	Skipped  []Skipped `json:"skipped"`
 	Notes    []string  `json:"notes"`
+	// Warning is the pod's warning for a pin-programmer probe (the data line has no pull-up on its
+	// LA channel) and WarningCode its BP code; both are left out when the pod sent none.
+	Warning     string `json:"warning,omitempty"`
+	WarningCode string `json:"warning_code,omitempty"`
 }
 
 // SWDReply is the pod's reply to dap_start op "id" on SWD. Hex strings, lower case.
