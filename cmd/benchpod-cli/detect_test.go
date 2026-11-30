@@ -24,6 +24,7 @@ type detectPod struct {
 	usb        string
 	progID     string // prog_flash info result id ("" = no answer)
 	progStyle  int    // >= 0: the chip answers only info sent with flags & 0x73 == progStyle
+	progWarn   string // "warning" and "warning_code" on every prog_flash reply ("" = none)
 	infoFlags  int    // the flags of the last info
 	espChip    string
 	espRunning int
@@ -73,14 +74,18 @@ func (p *detectPod) Command(ctx context.Context, req map[string]any) (json.RawMe
 	case "fpga_image":
 		return json.RawMessage(`{"name":"deep"}`), nil
 	case "prog_flash":
+		w := ""
+		if p.progWarn != "" {
+			w = fmt.Sprintf(`,"warning":%q,"warning_code":"BP0099"`, p.progWarn)
+		}
 		if req["op"] == "info" {
 			p.infoFlags, _ = req["flags"].(int)
-			return json.RawMessage(`{"running":true}`), nil
+			return json.RawMessage(`{"running":true` + w + `}`), nil
 		}
 		if p.progID == "" || (p.progStyle >= 0 && p.infoFlags&0x73 != p.progStyle) {
-			return json.RawMessage(`{"running":false,"phase":"enter","result":"no answer"}`), nil
+			return json.RawMessage(`{"running":false,"phase":"enter","result":"no answer"` + w + `}`), nil
 		}
-		return json.RawMessage(fmt.Sprintf(`{"running":false,"phase":"done","id":%q,"result":"ok"}`, p.progID)), nil
+		return json.RawMessage(fmt.Sprintf(`{"running":false,"phase":"done","id":%q,"result":"ok"%s}`, p.progID, w)), nil
 	case "esp_flash":
 		if req["op"] == "sync" {
 			return json.RawMessage(`{"running":true}`), nil
@@ -308,6 +313,33 @@ func TestDetectPICEntryStyles(t *testing.T) {
 	res, out, _ := runDetectFor(t, p, w, detectOpts{asJSON: true})
 	if len(res.Findings) != 0 || p.count("prog_flash") < 2*len(progdev.PICEntryStyles()) {
 		t.Fatalf("no answer: %s (prog_flash calls %d)", out, p.count("prog_flash"))
+	}
+}
+
+func TestDetectPICWarningInJSONAndStderr(t *testing.T) {
+	p := newDetectPod()
+	p.progID = "a400"
+	p.progWarn = testPullUpWarning
+	w := &podWiring{Efuse: ip(1)}
+	addSignal(w, "ICSPCLK", 3)
+	addSignal(w, "ICSPDAT", 14)
+	warned := captureWarnings(t)
+	res, out, err := runDetectFor(t, p, w, detectOpts{asJSON: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Warning != testPullUpWarning || res.WarningCode != "BP0099" || !strings.Contains(out, `"warning_code": "BP0099"`) {
+		t.Fatalf("json: %s", out)
+	}
+	if warned.String() != "warning: "+testPullUpWarning+" (BP0099)\n" {
+		t.Fatalf("stderr: %q", warned.String())
+	}
+	// no warning: no fields in the JSON
+	p2 := newDetectPod()
+	p2.progID = "a400"
+	_, out2, err := runDetectFor(t, p2, w, detectOpts{asJSON: true})
+	if err != nil || strings.Contains(out2, "warning") {
+		t.Fatalf("without a warning: %v %s", err, out2)
 	}
 }
 

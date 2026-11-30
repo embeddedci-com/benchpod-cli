@@ -1986,6 +1986,8 @@ erases anything on the wrong chip. Every page is read back and compared. Pins co
 else from wiring-profile signals with the chip's pin names (`UPDI`, `ICSPCLK`, `C2D`, `MCLR` ...),
 else from `swd_swclk` and `swd_swdio`. `--info` is the wiring test: it only reads the ID.
 
+A data line on an LA channel without a pull-up floats when released (on v3 boards only LA1-LA6 can pull up; LA9-LA14 have no resistor). Newer firmware then sends a warning, which the CLI prints to stderr as `warning: <text> (<code>)` once per job, in `flash` and in `detect` (`detect --json` has `warning` and `warning_code`). Use a channel with a pull-up (`benchpod la pins`) or add a 10k pull-up on the target.
+
 ```bash
 benchpod flash --target avr-updi --info --data 5                 # read the chip ID only
 benchpod flash --target avr-updi --device attiny1614 --data 5 --file build/app.hex

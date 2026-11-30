@@ -515,6 +515,13 @@ func (d *detector) prog(proto string) {
 	if mv > 0 {
 		volts = fmt.Sprintf("%g V", float64(mv)/1000)
 	}
+	warned := &progWarn{}
+	ctx = withProgWarn(ctx, warned)
+	defer func() {
+		if warned.Text != "" {
+			d.res.Warning, d.res.WarningCode = warned.Text, warned.Code
+		}
+	}()
 	st, dev, findErr, err := progIdentify(ctx, pod, proto, pins, "", pinText, progNamed(ctx, pod))
 	if err != nil {
 		if strings.Contains(err.Error(), "no prog_flash command") {

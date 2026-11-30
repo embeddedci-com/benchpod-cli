@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strconv"
@@ -225,10 +226,59 @@ func progDirectionError(err error, pins string) error {
 		"The CLI does not override pin directions", la, pins)
 }
 
+// progWarnOut is where a pod warning is printed (tests swap it).
+var progWarnOut io.Writer = os.Stderr
+
+// progWarn collects the warning the pod attaches to a prog_flash job ("warning" and
+// "warning_code" in the reply to start/info and in every status), for example a data line on an
+// LA channel without a pull-up. The latest one is kept in Text and Code; each distinct warning is
+// printed once to stderr as "warning: <text> (<code>)". Older firmware sends none.
+type progWarn struct {
+	Text, Code string
+	seen       map[string]bool
+}
+
+type progWarnKey struct{}
+
+func withProgWarn(ctx context.Context, w *progWarn) context.Context {
+	return context.WithValue(ctx, progWarnKey{}, w)
+}
+
+func progWarnFrom(ctx context.Context) *progWarn {
+	w, _ := ctx.Value(progWarnKey{}).(*progWarn)
+	return w
+}
+
+// see notes the warning of one reply, if it has one.
+func (w *progWarn) see(raw json.RawMessage) {
+	var r struct {
+		Warning     string `json:"warning"`
+		WarningCode string `json:"warning_code"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &r) != nil || r.Warning == "" {
+		return
+	}
+	w.Text, w.Code = r.Warning, r.WarningCode
+	line := "warning: " + r.Warning
+	if r.WarningCode != "" {
+		line += " (" + r.WarningCode + ")"
+	}
+	if w.seen == nil {
+		w.seen = map[string]bool{}
+	}
+	if !w.seen[line] {
+		w.seen[line] = true
+		fmt.Fprintln(progWarnOut, line)
+	}
+}
+
 // progCommand runs one prog_flash command, with the refusals worth explaining in words.
 func progCommand(ctx context.Context, c podCommander, req map[string]any, pins string) (json.RawMessage, error) {
 	raw, err := c.Command(ctx, req)
 	if err == nil {
+		if w := progWarnFrom(ctx); w != nil {
+			w.see(raw)
+		}
 		return raw, nil
 	}
 	if isUnknownCommand(err) {
@@ -442,6 +492,7 @@ func runFlashProg(g *globalFlags, f *flashFlags, spec ConnSpec) error {
 	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(flashTimeout))
 	defer cancel()
 	defer installSignalHandler(ctx, cancel)()
+	ctx = withProgWarn(ctx, &progWarn{})
 	c := &tcpclient.Client{Addr: spec.Addr}
 	req := func(op string) map[string]any {
 		r := map[string]any{"cmd": "prog_flash", "op": op, "proto": proto}
