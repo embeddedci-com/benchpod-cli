@@ -133,6 +133,9 @@ type podStatus struct {
 	Module *struct {
 		Present     bool  `json:"present"`
 		DacPinoutOK *bool `json:"dac_pinout_ok"`
+		// Ana5V5 is the module's +5.5 V analog rail from its power-good (firmware after 4.0.9):
+		// "good", "low", "off" or "unknown" (modules before rev 4.0 have no power-good).
+		Ana5V5 string `json:"ana_5v5"`
 	} `json:"module"`
 	// The MACs (firmware after 3.10.7, full form only). WiFiMAC is absent on a pod without Wi-Fi
 	// and null until the pod knows it (a Wi-Fi scan or a join tells it).
@@ -188,10 +191,51 @@ type powerDraw struct {
 	Supplies map[string]powerRail `json:"supplies"`
 	Internal powerRail            `json:"internal"`
 	External powerRail            `json:"external"`
-	Pod      *struct {
-		powerRail
-		TotalUA *int `json:"total_ua"`
-	} `json:"pod"`
+	Pod      *podPower            `json:"pod"`
+}
+
+// podPower is power_status pod: the pod's own draw, the total from its USB-C input and, on a
+// digital v4 (firmware after 4.0.9), the input undervoltage alert.
+type podPower struct {
+	powerRail
+	TotalUA    *int        `json:"total_ua"`
+	InputAlert *inputAlert `json:"input_alert"`
+}
+
+// inputAlert is power_status pod.input_alert: dips of the pod's USB-C input below LimitMV.
+type inputAlert struct {
+	LimitMV    int  `json:"limit_mv"`
+	Active     bool `json:"active"`
+	Events     int  `json:"events"`
+	BeforeBoot bool `json:"before_boot"`
+	MinMV      *int `json:"min_mv"`
+	LastSAgo   *int `json:"last_s_ago"`
+}
+
+// describeInputAlert is the "Input power" row: empty while the input never dipped, else a warning.
+func describeInputAlert(a inputAlert) string {
+	limit := formatMV(a.LimitMV)
+	var parts []string
+	if a.Active {
+		parts = append(parts, "below "+limit+" now")
+	}
+	if a.Events > 0 {
+		s := fmt.Sprintf("dipped below %s %d time(s) since boot", limit, a.Events)
+		if a.MinMV != nil {
+			s += ", lowest " + formatMV(*a.MinMV)
+		}
+		if a.LastSAgo != nil {
+			s += fmt.Sprintf(", last %d s ago", *a.LastSAgo)
+		}
+		parts = append(parts, s)
+	}
+	if a.BeforeBoot {
+		parts = append(parts, "was below "+limit+" before the last restart (likely a brown-out)")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "; ") + ": use a stronger USB-C supply or a shorter cable, or power the DUT externally"
 }
 
 type powerRail struct {
@@ -349,6 +393,11 @@ func printStatusSummary(out io.Writer, s statusSummary) {
 		if d := describePowerDraw(*s.draw, s.power); d != "" {
 			row("Power draw", d)
 		}
+		if p := s.draw.Pod; p != nil && p.InputAlert != nil {
+			if d := describeInputAlert(*p.InputAlert); d != "" {
+				row("Input power", d)
+			}
+		}
 	}
 	row("Network", describeNetwork(st))
 	if m := describeMACs(st); m != "" {
@@ -365,6 +414,10 @@ func printStatusSummary(out io.Writer, s statusSummary) {
 	if st.Module != nil && st.Module.DacPinoutOK != nil && !*st.Module.DacPinoutOK {
 		row("DAC", "off: board/module pinout mismatch (the digital board and the analog module use different "+
 			"flat-cable pinouts; `benchpod explain BP0080`)")
+	}
+	if st.Module != nil && st.Module.Ana5V5 == "low" {
+		row("Analog rail", "+5.5 V analog supply is low (its regulator reports power not good): analog "+
+			"readings and outputs are not trustworthy")
 	}
 	if st.SafeMode {
 		row("Safe mode", valueOrDash(st.SafeReason))
