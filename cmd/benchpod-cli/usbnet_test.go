@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -126,10 +127,7 @@ func TestDescribeUSBWarnsAboutDefaultPower(t *testing.T) {
 func TestDescribePowerDraw(t *testing.T) {
 	total := 373300
 	d := powerDraw{Internal: powerRail{OK: true, BusMV: 5008, CurrentUA: 142300}, External: powerRail{OK: true}}
-	d.Pod = &struct {
-		powerRail
-		TotalUA *int `json:"total_ua"`
-	}{powerRail{OK: true, BusMV: 5012, CurrentUA: 231000}, &total}
+	d.Pod = &podPower{powerRail: powerRail{OK: true, BusMV: 5012, CurrentUA: 231000}, TotalUA: &total}
 	tp := &targetPower{}
 	tp.Efuse1.Enabled = true
 	got := describePowerDraw(d, tp)
@@ -196,5 +194,32 @@ func TestNetworkTargetUsesTheLocalUSBLinkWithoutTheConsole(t *testing.T) {
 	localUSBPod = func(string) string { t.Fatal("local link used for an explicit device"); return "" }
 	if _, err := (&globalFlags{connection: "/dev/ttyACM0"}).networkTarget("capture"); err == nil {
 		t.Fatal("want the console's error")
+	}
+}
+
+func TestDescribeInputAlert(t *testing.T) {
+	if got := describeInputAlert(inputAlert{LimitMV: 4500}); got != "" {
+		t.Errorf("no dips: %q", got)
+	}
+	minMV, ago := 4310, 42
+	got := describeInputAlert(inputAlert{LimitMV: 4500, Events: 2, MinMV: &minMV, LastSAgo: &ago})
+	for _, want := range []string{"dipped below 4.5 V 2 time(s)", "lowest 4.31 V", "last 42 s ago", "stronger USB-C supply"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q lacks %q", got, want)
+		}
+	}
+	got = describeInputAlert(inputAlert{LimitMV: 4500, Active: true, Events: 1, BeforeBoot: true})
+	for _, want := range []string{"below 4.5 V now", "before the last restart"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q lacks %q", got, want)
+		}
+	}
+	var d powerDraw
+	if err := json.Unmarshal([]byte(`{"pod":{"ok":true,"bus_mv":5000,"current_ua":1,"input_alert":`+
+		`{"limit_mv":4500,"active":false,"events":0,"before_boot":true,"min_mv":null,"last_s_ago":null}}}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Pod == nil || d.Pod.InputAlert == nil || !d.Pod.InputAlert.BeforeBoot || d.Pod.InputAlert.MinMV != nil {
+		t.Errorf("parse: %+v", d.Pod)
 	}
 }
