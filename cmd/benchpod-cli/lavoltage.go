@@ -33,8 +33,9 @@ func newLAVoltageCmd(g *globalFlags) *cobra.Command {
 			"change while any LA pin is in use.\n\n" +
 			"VOLTAGE is 1.8V or 3.3V (also 1800mV, or 3.3: a bare number is volts).\n\n" +
 			"5V (5.0, 5000) works on a pod with the digital board v4: the I/O reference (VREF OUT,\n" +
-			"J1 pin 21), the pull-up rail, goes to 5V and outputs reach 5V through their pull-ups\n" +
-			"(benchpod la pull PIN up). The output then shows VREF OUT. BP0028: 5V did not come up. Other pods refuse 5000. Details:\n" +
+			"J1 pin 21), the pull-up rail, goes to 5V. Outputs reach 5V through pull-ups, which the pod\n" +
+			"switches on by itself for the pins it drives (UART TX, SPI, GPIO outputs); I2C and other\n" +
+			"open-drain pins still need theirs (benchpod la pull PIN up). The output then shows VREF OUT. BP0028: 5V did not come up. Other pods refuse 5000. Details:\n" +
 			"https://embeddedci.com/docs/benchpod-targets/5v-rs485#5v-io\n\n" +
 			"--vref dut (digital v4): the DUT's own I/O rail is wired to J1 pin 21 and supplies it, so the\n" +
 			"pod switches both of its own sources off and uses it as the reference of its level shifters\n" +

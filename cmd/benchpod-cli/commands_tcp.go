@@ -327,9 +327,11 @@ func newLAPullCmd(g *globalFlags) *cobra.Command {
 			"lists them. Another direction is refused (BP0024), and up or down on a pin without a resistor\n" +
 			"(BP0023); off works on every pin. The resistors go to the LA bank voltage.\n\n" +
 			"Digital board v4: every pin, LA1-LA14, pulls up or down with a 10k, a 2.2k or both (about\n" +
-			"1.8k). The pod picks the strength from the pin's function (2.2k for I2C, one-wire UART, open\n" +
-			"drain and outputs in 5 V mode, else 10k); the reply's strength says which. The pull-ups go to\n" +
-			"the I/O reference (VREF OUT, J1 pin 21), so they work at 1.8, 3.3 and 5 V; while it is down they are off (BP0029).",
+			"1.8k). The pod picks the strength from the pin's function (2.2k for I2C, one-wire UART and open\n" +
+			"drain, else 10k); the reply's strength says which. The pull-ups go to the I/O reference\n" +
+			"(VREF OUT, J1 pin 21), so they work at 1.8, 3.3 and 5 V; while it is down they are off (BP0029).\n" +
+			"In 5 V mode the pod pulls up by itself the pins it drives (UART TX, SPI, GPIO outputs: 10k, 2.2k\n" +
+			"for SPI above 1 MHz; firmware feature la_pull_auto). A pull you set here, off included, always wins.",
 		Example: "  benchpod la pull 1 up\n  benchpod la pull 7 down\n  benchpod la pull 7 off",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
