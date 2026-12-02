@@ -432,6 +432,6 @@ func runPolicyLAN(g *globalFlags, p podPolicy, addr string, out io.Writer) error
 	if reply.Keys != nil && p.cmd == sigPolicy.cmd {
 		keys = *reply.Keys
 	}
-	printPolicy(out, p, addr, reply.Policy, keys, false)
+	printPolicy(out, p, client.Shown(), reply.Policy, keys, false)
 	return nil
 }
