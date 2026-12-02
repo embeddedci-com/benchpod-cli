@@ -233,6 +233,10 @@ func (c *Client) handshake(ctx context.Context, raw net.Conn, addr string) (net.
 // LastDialTLS reports whether the Client's most recent connection used TLS.
 func (c *Client) LastDialTLS() bool { return c.lastTLS }
 
+// LastDialAddr is where the Client's most recent connection went: host:8443 over TLS, else the
+// plaintext host:port; "" before the first connection.
+func (c *Client) LastDialAddr() string { return c.lastAddr }
+
 // ShownAddr is how messages name the pod at addr before anything is sent to it: the host alone
 // for the default port on the LAN (the client picks TLS on 8443, or plaintext 8080 on a pod
 // without TLS), else addr as given.

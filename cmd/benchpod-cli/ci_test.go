@@ -884,3 +884,40 @@ func TestCIPowerSendsSupplyOrEfuse(t *testing.T) {
 		}
 	}
 }
+
+// dialedFakePod is a fake pod that reports where its connection went, like networkPod.
+type dialedFakePod struct {
+	*fakeCIPod
+	addr string
+}
+
+func (d dialedFakePod) DialedAddr() string { return d.addr }
+
+// Children dial the pod where the CLI did: an HTTPS-only pod named host:8080 was reached over TLS on
+// 8443, and the SDK reads an explicit :8080 as plaintext, so passing it on reset every pytest test.
+func TestCIChildConnectionIsTheDialedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name, dialed, wantConn, wantHW string
+		hw                             string
+	}{
+		{"TLS on the LAN", "192.168.1.150:8443", "192.168.1.150:8443", "192.168.1.150:8443", "192.168.1.150:8080"},
+		{"plaintext (no TLS on the pod, or --tls off)", "192.168.1.150:8080", "192.168.1.150:8080", "192.168.1.150:8080", "192.168.1.150:8080"},
+		{"not dialed yet", "", "192.168.1.150:8080", "192.168.1.150:8080", "192.168.1.150:8080"},
+		{"off the network: no hardware address", "192.168.1.150:8443", "192.168.1.150:8443", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ciConnected{pod: dialedFakePod{&fakeCIPod{}, tc.dialed}, conn: "192.168.1.150:8080", hwAddr: tc.hw}
+			if got := c.childConn(); got != tc.wantConn {
+				t.Errorf("BENCHPOD_CONNECTION %q, want %q", got, tc.wantConn)
+			}
+			if got := c.childHWAddr(); got != tc.wantHW {
+				t.Errorf("BENCHPOD_HW_ADDR %q, want %q", got, tc.wantHW)
+			}
+		})
+	}
+	// A cloud pod has no dialed address: its embeddedci: connection passes through.
+	c := &ciConnected{pod: &fakeCIPod{}, conn: "embeddedci:benchpod-30a9f1"}
+	if got := c.childConn(); got != "embeddedci:benchpod-30a9f1" {
+		t.Errorf("cloud BENCHPOD_CONNECTION %q", got)
+	}
+}
