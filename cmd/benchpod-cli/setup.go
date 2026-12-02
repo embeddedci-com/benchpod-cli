@@ -715,7 +715,7 @@ func (e *realSetupEnv) setWifi(device, ssid, password string) (string, error) {
 func (e *realSetupEnv) readPassword() (string, error) { return resolveWifiPassword("", false) }
 
 func (e *realSetupEnv) laVoltage(target string, mv int) (int, error) {
-	_, rep, err := laVoltageDo(e.with(target), mv)
+	_, rep, err := laVoltageDo(e.with(target), mv, "")
 	return rep.MV, err
 }
 

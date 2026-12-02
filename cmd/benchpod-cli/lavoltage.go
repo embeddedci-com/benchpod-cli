@@ -23,7 +23,8 @@ import (
 const laVoltageMissing = "this firmware has no LA voltage selection; update the pod's firmware"
 
 func newLAVoltageCmd(g *globalFlags) *cobra.Command {
-	return &cobra.Command{
+	var vref string
+	cmd := &cobra.Command{
 		Use:   "voltage [VOLTAGE]",
 		Short: "Show or set the LA bank I/O voltage (1.8V or 3.3V, 5V on digital v4: the DUT's logic level)",
 		Long: "Show or set the voltage of the pod's LA bank (LA1-LA14), which must match the\n" +
@@ -35,6 +36,13 @@ func newLAVoltageCmd(g *globalFlags) *cobra.Command {
 			"J1 pin 21), the pull-up rail, goes to 5V and outputs reach 5V through their pull-ups\n" +
 			"(benchpod la pull PIN up). The output then shows VREF OUT. BP0028: 5V did not come up. Other pods refuse 5000. Details:\n" +
 			"https://embeddedci.com/docs/benchpod-targets/5v-rs485#5v-io\n\n" +
+			"--vref dut (digital v4): the DUT's own I/O rail is wired to J1 pin 21 and supplies it, so the\n" +
+			"pod switches both of its own sources off and uses it as the reference of its level shifters\n" +
+			"and pull resistors. The pod accepts 1.65 to 5.5V there; otherwise it supplies pin 21 itself\n" +
+			"again and refuses with BP0096. Power the DUT first. --vref pod takes it back. VOLTAGE is\n" +
+			"still the pod's own I/O side (1.8V or 3.3V, not 5V) and may be left out once one is set.\n" +
+			"The same setting is the wiring profile key \"vref\": \"dut\" (the profile applies it with the\n" +
+			"I/O voltage).\n\n" +
 			"Omit VOLTAGE to show the current setting. Works over the network, over USB (--connection usb) and through\n" +
 			"embeddedci.com (--connection embeddedci:<name>).\n\n" +
 			"The pod forgets the voltage on a restart. Firmware 3.10.8 and later keeps wiring\n" +
@@ -46,6 +54,9 @@ func newLAVoltageCmd(g *globalFlags) *cobra.Command {
 			"on the pod only.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if vref != "" && vref != "pod" && vref != "dut" {
+				return &usageError{err: fmt.Errorf("--vref must be pod or dut, got %q", vref)}
+			}
 			mv := 0
 			if len(args) == 1 {
 				v, err := parseLAVoltage(args[0])
@@ -59,9 +70,14 @@ func newLAVoltageCmd(g *globalFlags) *cobra.Command {
 				return fmt.Errorf("la voltage: open output: %w", err)
 			}
 			defer closeOut()
-			return runLAVoltage(g, mv, out, os.Stderr)
+			if vref == "dut" && mv == 5000 {
+				return &usageError{err: errors.New("5V I/O is the pod's own source for pin 21: it does not go with --vref dut (use 1.8V or 3.3V)")}
+			}
+			return runLAVoltage(g, mv, vref, out, os.Stderr)
 		},
 	}
+	cmd.Flags().StringVar(&vref, "vref", "", "who supplies J1 pin 21 (digital v4): dut (the DUT's rail is wired to it) or pod (default)")
+	return cmd
 }
 
 // laVoltageReply is the pod's JSON answer to la_voltage.
@@ -74,7 +90,7 @@ type laVoltageReply struct {
 
 // vrefOut is VREF OUT in the la_voltage reply (digital board v4).
 type vrefOut struct {
-	Source string `json:"source"` // "bank" or "5v"
+	Source string `json:"source"` // "bank", "5v" or "dut"
 	SetMV  int    `json:"set_mv"`
 	MV     int    `json:"mv"` // -1 without a reading
 	State  string `json:"state"`
@@ -87,9 +103,21 @@ func vrefOutText(v *vrefOut) (line, warning string) {
 	if v.MV >= 0 {
 		measured = formatMV(v.MV)
 	}
-	line = fmt.Sprintf("I/O reference (VREF OUT): %s, set to %s (%s)", measured, formatMV(v.SetMV), v.State)
+	if v.Source == "dut" {
+		// the DUT's rail: the pod has no setting for it
+		line = fmt.Sprintf("I/O reference (VREF OUT): %s, from the DUT (%s)", measured, v.State)
+	} else {
+		line = fmt.Sprintf("I/O reference (VREF OUT): %s, set to %s (%s)", measured, formatMV(v.SetMV), v.State)
+	}
 	switch v.State {
+	case "dut_missing":
+		warning = "the DUT does not supply the I/O reference (VREF OUT, J1 pin 21): its rail is off or not wired there. The pull " +
+			"resistors are off until it is back (benchpod la voltage --vref pod lets the pod supply it)."
 	case "high":
+		if v.Source == "dut" {
+			warning = "the I/O reference (VREF OUT) is above 5.5 V: check the DUT's rail on J1 pin 21."
+			break
+		}
 		warning = "the I/O reference (VREF OUT) is above its setting: a DUT signal above the I/O voltage lifts it through the pull " +
 			"resistors. Select 5V (benchpod la voltage 5.0) or remove the signal."
 	case "low":
@@ -100,13 +128,13 @@ func vrefOutText(v *vrefOut) (line, warning string) {
 	return line, warning
 }
 
-func runLAVoltage(g *globalFlags, mv int, out, warn io.Writer) error {
-	label, rep, err := laVoltageDo(g, mv)
+func runLAVoltage(g *globalFlags, mv int, vref string, out, warn io.Writer) error {
+	label, rep, err := laVoltageDo(g, mv, vref)
 	if err != nil {
 		return err
 	}
 	verb := ":"
-	if mv != 0 {
+	if mv != 0 || vref != "" {
 		verb = " is now"
 	}
 	if rep.MV == 0 {
@@ -125,7 +153,7 @@ func runLAVoltage(g *globalFlags, mv int, out, warn io.Writer) error {
 			fmt.Fprintln(warn, "Warning: "+w)
 		}
 	}
-	if mv != 0 {
+	if mv != 0 || vref != "" {
 		fmt.Fprintln(out, "Not saved: the pod uses the I/O voltage in its wiring profile after a restart (change it there with `benchpod wiring save`, or in the Pins pane).")
 	}
 	return nil
@@ -148,7 +176,7 @@ var saveLaMVToProfile = func(deviceID string, mv int) (changed bool, err error) 
 // laVoltageDo shows (mv 0) or sets the LA voltage over the effective connection (network, USB
 // or embeddedci.com) and returns a label for the pod plus its reply. Shared by la voltage, status
 // and setup.
-func laVoltageDo(g *globalFlags, mv int) (string, laVoltageReply, error) {
+func laVoltageDo(g *globalFlags, mv int, vref string) (string, laVoltageReply, error) {
 	what := "la voltage"
 	spec, err := g.resolveTarget()
 	if err != nil {
@@ -166,7 +194,7 @@ func laVoltageDo(g *globalFlags, mv int) (string, laVoltageReply, error) {
 		return "", rep, err
 	}
 	defer cancel()
-	if rep, err = laVoltageLAN(ctx, pod.client, mv); err != nil {
+	if rep, err = laVoltageLAN(ctx, pod.client, mv, vref); err != nil {
 		return "", rep, laVoltageError(what, err)
 	}
 	return pod.where(), rep, nil
@@ -174,10 +202,13 @@ func laVoltageDo(g *globalFlags, mv int) (string, laVoltageReply, error) {
 
 // laVoltageLAN runs la_voltage as a JSON command, on the pod's network port or through
 // embeddedci.com.
-func laVoltageLAN(ctx context.Context, client podCommander, mv int) (laVoltageReply, error) {
+func laVoltageLAN(ctx context.Context, client podCommander, mv int, vref string) (laVoltageReply, error) {
 	req := map[string]any{"cmd": "la_voltage"}
 	if mv != 0 {
 		req["mv"] = mv
+	}
+	if vref != "" {
+		req["vref"] = vref
 	}
 	data, err := client.Command(ctx, req)
 	if err != nil {
