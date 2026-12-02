@@ -885,6 +885,71 @@ func TestCIPowerSendsSupplyOrEfuse(t *testing.T) {
 	}
 }
 
+// A wiring profile with "vref": "dut" gets pin 21 from the DUT after the supply is on, and a
+// pod that answers BP0096 until the DUT's rail shows up is retried for a few seconds, then fails the step.
+func TestCIPowerAppliesVrefDUT(t *testing.T) {
+	yaml := "version: 1\nsuite: s\ndut: d\nsteps:\n  - power_on: {}\n"
+	f := newCIFixture(t, yaml)
+	f.pod.profile = map[string]any{"la_mv": 3300, "efuse": 1, "vref": "dut"}
+	if exit, _ := f.run(); exit.code != ci.ExitPassed {
+		t.Fatalf("exit %+v, out %q %q", exit, f.stdout.String(), f.stderr.String())
+	}
+	cmds := f.pod.cmds()
+	power, vref := -1, -1
+	for i, c := range cmds {
+		if strings.HasPrefix(c, "target_power") && power < 0 {
+			power = i
+		}
+		if c == "la_voltage" && vref < 0 {
+			vref = i
+		}
+	}
+	if power < 0 || vref < power {
+		t.Errorf("la_voltage vref must come after target_power: %v", cmds)
+	}
+	var sent map[string]any
+	for _, r := range f.pod.reqs {
+		if r["cmd"] == "la_voltage" {
+			sent = r
+		}
+	}
+	if sent["vref"] != "dut" {
+		t.Errorf("request %v", sent)
+	}
+
+	// a profile without it: no la_voltage vref
+	f = newCIFixture(t, yaml)
+	if exit, _ := f.run(); exit.code != ci.ExitPassed {
+		t.Fatalf("exit %+v", exit)
+	}
+	for _, r := range f.pod.reqs {
+		if _, ok := r["vref"]; ok {
+			t.Errorf("unexpected %v", r)
+		}
+	}
+
+	// the DUT never supplies it: BP0096 until the wait ends
+	old := ciVrefDUTWait
+	ciVrefDUTWait = 300 * time.Millisecond
+	t.Cleanup(func() { ciVrefDUTWait = old })
+	f = newCIFixture(t, yaml)
+	f.pod.profile = map[string]any{"la_mv": 3300, "efuse": 1, "vref": "dut"}
+	f.pod.refuse["la_voltage"] = &tcpclient.PodError{Cmd: "la_voltage", Code: "BP0096", Reason: "The DUT does not supply the I/O reference"}
+	exit, _ := f.run()
+	if exit.code == ci.ExitPassed || !strings.Contains(exit.msg+f.stderr.String()+f.stdout.String(), "BP0096") {
+		t.Errorf("exit %+v, out %q %q", exit, f.stdout.String(), f.stderr.String())
+	}
+	n := 0
+	for _, c := range f.pod.cmds() {
+		if c == "la_voltage" {
+			n++
+		}
+	}
+	if n < 2 {
+		t.Errorf("la_voltage was sent %d times: it should be retried", n)
+	}
+}
+
 // dialedFakePod is a fake pod that reports where its connection went, like networkPod.
 type dialedFakePod struct {
 	*fakeCIPod

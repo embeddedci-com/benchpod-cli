@@ -18,6 +18,7 @@ import (
 
 	"github.com/embeddedci-com/benchpod-cli/internal/ci"
 	"github.com/embeddedci-com/benchpod-cli/internal/features"
+	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 )
 
 // ── native steps ────────────────────────────────────────────────────────────
@@ -261,7 +262,38 @@ func (r *ciRunner) powerOn(ctx context.Context, w io.Writer) error {
 		return fmt.Errorf("power on (%s supply): %w", supplyLabel(supply), err)
 	}
 	fmt.Fprintf(w, "power on, %s supply\n", supplyLabel(supply))
-	return nil
+	return r.applyVrefDUT(ctx, w)
+}
+
+// ciVrefDUTWait is how long power on waits for the DUT's rail to show on J1 pin 21 after the supply
+// is on (wiring "vref": "dut"). A variable so tests can shorten it.
+var ciVrefDUTWait = 3 * time.Second
+
+// applyVrefDUT: the profile's "vref": "dut" (digital v4) says the DUT's own I/O rail is wired to
+// J1 pin 21. Applied after the supply is on, because the DUT's rail usually comes from it, and
+// retried while the pod answers BP0096 (pin 21 is not 1.65 to 5.5 V yet).
+func (r *ciRunner) applyVrefDUT(ctx context.Context, w io.Writer) error {
+	if r.wiring.strKey("vref") != "dut" {
+		return nil
+	}
+	req := map[string]any{"cmd": "la_voltage", "vref": "dut"}
+	deadline := time.Now().Add(ciVrefDUTWait)
+	for {
+		_, err := r.pod.Command(ctx, req)
+		if err == nil {
+			fmt.Fprintln(w, "pin 21 (VREF OUT) from the DUT, as the wiring profile says")
+			return nil
+		}
+		pe, ok := tcpclient.AsPodError(err)
+		if !ok || pe.Code != "BP0096" || !time.Now().Before(deadline) {
+			return fmt.Errorf("pin 21 from the DUT (wiring vref): %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func (r *ciRunner) powerOff(ctx context.Context, w io.Writer) error {

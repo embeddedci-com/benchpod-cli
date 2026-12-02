@@ -157,6 +157,7 @@ var codeKinds = map[string]RefusalKind{
 	"BP0093": Refused,        // reboot_hard_not_on_pod
 	"BP0094": Refused,        // duplicate_json_key
 	"BP0095": Refused,        // prog_data_no_pull (informational: a warning_code)
+	"BP0096": Refused,        // vref_dut_missing
 }
 
 // CodeKind is the kind of a refusal code; ok is false for a code the table does not have.
