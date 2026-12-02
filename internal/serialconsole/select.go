@@ -74,7 +74,7 @@ func OpenBenchpodSelect(explicit, preferred, name string, probeTimeout time.Dura
 		serialLogf("probing %s for a bench-pod console...", port)
 		c, err := openPort(port)
 		if err != nil {
-			serialLogf("  %s: open failed: %v", port, err)
+			serialWarnf("  %s: open failed: %v", port, err)
 			if isPermissionDenied(err) {
 				denied = append(denied, port)
 			}

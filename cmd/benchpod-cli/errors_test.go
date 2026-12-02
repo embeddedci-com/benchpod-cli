@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/cloudpod"
 	"github.com/embeddedci-com/benchpod-cli/internal/errcatalog"
 	"github.com/embeddedci-com/benchpod-cli/internal/serverapi"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
@@ -310,5 +311,13 @@ func TestEveryRequestCarriesTheClientFields(t *testing.T) {
 	}
 	if len(f.commands) == 0 || f.commands[0]["client_api"] != float64(tcpclient.ClientAPI) || f.commands[0]["client"] == nil {
 		t.Fatalf("cloud request %v", f.commands)
+	}
+}
+
+// A pod name the account does not have is unreachable (5), like an offline pod, not a generic 1.
+func TestExitCodeUnknownCloudPodIsUnreachable(t *testing.T) {
+	err := fmt.Errorf("status: %w", &cloudpod.NoSuchPodError{Msg: `no pod named "benchpod-nope" on embeddedci.com`})
+	if got := exitCode(err); got != exitUnreachable {
+		t.Errorf("exit %d, want %d", got, exitUnreachable)
 	}
 }

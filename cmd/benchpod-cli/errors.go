@@ -111,7 +111,7 @@ const (
 	exitUsage       = 2 // a bad flag, argument or subcommand
 	exitRefused     = 3 // the pod refused the command (locked LAN, missing role, bad request)
 	exitBusy        = 4 // the pod or one of its engines is in use (a cloud lease, another session)
-	exitUnreachable = 5 // the pod did not answer on its address, no pod on USB, or offline on embeddedci.com
+	exitUnreachable = 5 // the pod did not answer on its address, no pod on USB, or offline or unknown on embeddedci.com
 	exitUpdateCLI   = 6 // the pod's firmware needs a newer CLI (its API level is above this CLI's, or BP0030)
 	exitUpdatePod   = 7 // the pod's firmware is too old for this CLI or the command (below firmware 4.0, BP0002, BP0017)
 
@@ -127,7 +127,7 @@ const exitCodesHelp = "Exit codes:\n" +
 	"  3  refused: the pod refused the command (a locked LAN, a missing role, a bad request)\n" +
 	"  4  busy: the pod or one of its engines is in use (a cloud job's lease, another session)\n" +
 	"  5  unreachable: nothing answered on the pod's address, no pod found on USB, or the\n" +
-	"     pod is offline on embeddedci.com\n" +
+	"     pod is offline on embeddedci.com or not on your account there\n" +
 	"  6  update the CLI: the pod's firmware needs a newer benchpod CLI\n" +
 	"  7  update the pod: its firmware is too old for this CLI (firmware before 4.0:\n" +
 	"     `benchpod flash-self`) or lacks what the command needs\n" +
@@ -181,7 +181,8 @@ func exitCode(err error) int {
 		}
 		return exitRefused
 	}
-	if errors.Is(err, tcpclient.ErrUnreachable) {
+	var nsp *cloudpod.NoSuchPodError
+	if errors.Is(err, tcpclient.ErrUnreachable) || errors.As(err, &nsp) {
 		return exitUnreachable
 	}
 	return exitError

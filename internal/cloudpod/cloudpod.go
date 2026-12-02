@@ -79,10 +79,16 @@ func Resolve(ctx context.Context, api *serverapi.Client, credential, name string
 		return d.Name == name || d.ID == name
 	})
 	if len(names) == 0 {
-		return nil, fmt.Errorf("no pod named %q on embeddedci.com: %s has no pods%s", name, where, hint)
+		return nil, &NoSuchPodError{Msg: fmt.Sprintf("no pod named %q on embeddedci.com: %s has no pods%s", name, where, hint)}
 	}
-	return nil, fmt.Errorf("no pod named %q on embeddedci.com (%s has: %s)%s", name, where, strings.Join(names, ", "), hint)
+	return nil, &NoSuchPodError{Msg: fmt.Sprintf("no pod named %q on embeddedci.com (%s has: %s)%s", name, where, strings.Join(names, ", "), hint)}
 }
+
+// NoSuchPodError: no pod by that name or id on the account (in the organization searched). The CLI
+// treats it like an offline pod: unreachable (exit 5).
+type NoSuchPodError struct{ Msg string }
+
+func (e *NoSuchPodError) Error() string { return e.Msg }
 
 // OrgHint says, for a pod that is not among the devices api lists, which organization was
 // searched (where: `organization "Acme" (acme)`, or "this account" when the server does not say)

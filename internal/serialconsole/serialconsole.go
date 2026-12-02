@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -228,9 +229,18 @@ type Console struct {
 	sigSupported bool
 }
 
-// serialLogf emits a "[serial] " diagnostic line to the standard logger (stderr),
-// matching the rest of the CLI's log.Printf output.
+// serialLogf emits a "[serial] " diagnostic line to the standard logger (stderr) when
+// BENCHPOD_DEBUG is set: the per-command console traffic is noise in a command's normal output.
 func serialLogf(format string, args ...any) {
+	if os.Getenv("BENCHPOD_DEBUG") == "" {
+		return
+	}
+	log.Printf("[serial] "+format, args...)
+}
+
+// serialWarnf emits a "[serial] " line that matters without debugging (a port that would not
+// open, a reply that timed out or came back short), always.
+func serialWarnf(format string, args ...any) {
 	log.Printf("[serial] "+format, args...)
 }
 
@@ -320,7 +330,7 @@ func OpenBenchpod(explicit, preferred string, probeTimeout time.Duration) (*Cons
 		serialLogf("probing %s for a bench-pod console...", name)
 		c, err := openPort(name)
 		if err != nil {
-			serialLogf("  %s: open failed: %v", name, err)
+			serialWarnf("  %s: open failed: %v", name, err)
 			if isPermissionDenied(err) {
 				denied = append(denied, name)
 			}
@@ -561,11 +571,11 @@ func (c *Console) sendCommandWait(ctx context.Context, line, display, secret str
 	buf := make([]byte, 512)
 	for {
 		if !graceEnd.IsZero() && time.Now().After(graceEnd) {
-			c.logln("< reply to %q looks incomplete; using what arrived (%d bytes)", display, len(acc))
+			serialWarnf("< reply to %q looks incomplete; using what arrived (%d bytes)", display, len(acc))
 			return string(acc), nil
 		}
 		if err := ctx.Err(); err != nil {
-			c.logln("< no prompt after %q — timed out (%d bytes received: %q)",
+			serialWarnf("< no prompt after %q — timed out (%d bytes received: %q)",
 				display, len(acc), maskPassword(tail(acc, 120), secret))
 			return string(acc), fmt.Errorf("waiting for prompt after %q: %w (got: %q)",
 				display, err, maskPassword(tail(acc, 200), secret))
