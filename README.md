@@ -1134,7 +1134,7 @@ stderr with a `[benchpod]` prefix.
 | `4`  | Busy: the pod or one of its engines is in use (a cloud job's lease, another session).     |
 | `5`  | Unreachable: nothing answered on the pod's address, no pod was found on USB, or the pod is offline on embeddedci.com. |
 | `6`  | Update the CLI: the pod's firmware needs a newer benchpod CLI (see [Firmware and CLI levels](#firmware-and-cli-levels)). |
-| `7`  | Update the pod: its firmware is older than this CLI drives (firmware before 4.0: run `benchpod flash-self`), or it lacks what the command needs (`BP0002`, `BP0017`, `BP0060`). |
+| `7`  | Update the pod: its firmware is older than this CLI drives (firmware before 4.0: run `benchpod flash-self`), or it lacks what the command needs (`BP0002`, `BP0017`, `BP0060`). `benchpod detect` exits `7` too when it found nothing because the pod's firmware does not run the SWD and JTAG ID read through embeddedci.com (before 4.0.11). |
 | `8`  | `benchpod detect` found no chip. |
 | `9`  | `benchpod detect`: target power is off, so nothing was probed. |
 

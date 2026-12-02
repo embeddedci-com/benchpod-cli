@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/detect"
+	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 )
 
 // detectPod is a scripted pod for detect: it answers the commands detect sends from fields and
@@ -20,6 +21,7 @@ type detectPod struct {
 	efuse1     bool
 	owners     map[int]string
 	swd        map[bool]string // by "has a read list": the dap_start op id reply
+	dapErr     error           // every dap_start fails with this (a refusal)
 	jtag       string
 	usb        string
 	progID     string // prog_flash info result id ("" = no answer)
@@ -61,6 +63,9 @@ func (p *detectPod) Command(ctx context.Context, req map[string]any) (json.RawMe
 	case "dap_start":
 		if req["op"] != "id" {
 			return nil, fmt.Errorf("detect must only send op id")
+		}
+		if p.dapErr != nil {
+			return nil, p.dapErr
 		}
 		if _, ok := req["tck"]; ok {
 			return json.RawMessage(p.jtag), nil
@@ -503,5 +508,26 @@ func TestDetectSBW(t *testing.T) {
 	res, _, _ := runDetectFor(t, p, w, detectOpts{asJSON: true, methods: []string{"sbw"}})
 	if len(res.Findings) != 0 || len(res.Skipped) != 1 || p.count("prog_flash") != 0 {
 		t.Fatalf("old pod: %+v", res)
+	}
+}
+
+// Firmware before 4.0.11 over embeddedci.com: the cloud command channel refuses dap_start. That is
+// not "no chip" (8): detect says why and exits 7, and does not send JTAG after SWD.
+func TestDetectCloudRefusal(t *testing.T) {
+	p := newDetectPod()
+	p.dapErr = &tcpclient.PodError{Cmd: "dap_start", Reason: "command not supported over cloud channel"}
+	w := benchWiring()
+	tck, tms, tdi, tdo := 1, 2, 3, 4
+	w.JtagTck, w.JtagTms, w.JtagTdi, w.JtagTdo = &tck, &tms, &tdi, &tdo
+	_, out, err := runDetectFor(t, p, w, detectOpts{methods: []string{"swd", "jtag"}})
+	var o *detectOutcome
+	if !asDetectOutcome(err, &o) || exitCode(err) != exitUpdatePod {
+		t.Fatalf("err %v (exit %d)", err, exitCode(err))
+	}
+	if p.count("dap_start") != 1 {
+		t.Fatalf("dap_start calls: %d", p.count("dap_start"))
+	}
+	if !strings.Contains(out, "skipped swd: "+detectCloudRefused) || !strings.Contains(out, "skipped jtag: "+detectCloudRefused) {
+		t.Fatalf("output: %s", out)
 	}
 }
