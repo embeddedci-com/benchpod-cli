@@ -45,8 +45,9 @@ type detectOpts struct {
 	asJSON     bool
 }
 
-// detectOutcome is the error of a detect that found nothing (exit code 8) or found the target
-// unpowered (exit code 9). The result was printed already.
+// detectOutcome is the error of a detect that found nothing (exit code 8), found the target
+// unpowered (exit code 9) or could not probe because the connection refused it (exit code 7).
+// The result was printed already.
 type detectOutcome struct {
 	code int
 	msg  string
@@ -73,7 +74,9 @@ func newDetectCmd(g *globalFlags) *cobra.Command {
 			"Each finding is one line: method, chip (vendor, core), the ID and the confidence: high (an exact\n" +
 			"table match), medium (vendor and core, not the part) or low (only a debug port answered).\n" +
 			"A method that was not probed is listed with the reason.\n\n" +
-			"Exit code 0 when something was found, 8 when nothing was, 9 when target power is off.",
+			"Exit code 0 when something was found, 8 when nothing was, 9 when target power is off, 7 when\n" +
+			"nothing was found and SWD or JTAG could not be probed because the pod's firmware does not run\n" +
+			"them through embeddedci.com (before 4.0.11: update the pod, or use the LAN or USB).",
 		Example: "  benchpod detect\n" +
 			"  benchpod detect --no-invasive\n" +
 			"  benchpod detect --methods swd,jtag --json",
@@ -129,6 +132,8 @@ func runDetect(ctx context.Context, pod podCommander, w *podWiring, o detectOpts
 	switch {
 	case !res.Powered:
 		return &detectOutcome{exitDetectUnpowered, "detect: target power is off"}
+	case len(res.Findings) == 0 && cloudRefusedAny(res):
+		return &detectOutcome{exitUpdatePod, "detect: " + detectCloudRefused}
 	case len(res.Findings) == 0:
 		return &detectOutcome{exitDetectNothing, "detect: nothing was detected"}
 	}
@@ -191,8 +196,31 @@ func (d *detector) note(format string, a ...any) {
 	d.res.Notes = append(d.res.Notes, fmt.Sprintf(format, a...))
 }
 
-// failed words a probe's error as a note.
+// detectCloudRefused is the skip reason for an ID read the cloud command channel refused.
+const detectCloudRefused = "the pod's firmware does not run the SWD and JTAG ID read through embeddedci.com " +
+	"(firmware 4.0.11 and later do): update the pod, or connect over the LAN or USB"
+
+// isCloudRefusal: firmware before 4.0.11 refuses every dap_start on the cloud command channel,
+// "op":"id" included. That is the connection, not the chip: it must not read as "no chip".
+func isCloudRefusal(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not supported over cloud")
+}
+
+func cloudRefusedAny(r *detect.Result) bool {
+	for _, s := range r.Skipped {
+		if s.Reason == detectCloudRefused {
+			return true
+		}
+	}
+	return false
+}
+
+// failed words a probe's error as a note (a cloud refusal as a skip).
 func (d *detector) failed(method string, err error) {
+	if isCloudRefusal(err) {
+		d.skip(method, detectCloudRefused, false)
+		return
+	}
 	if pe, ok := tcpclient.AsPodError(err); ok {
 		d.note("%s", refusedError(method, pe).Error())
 		return
@@ -422,6 +450,10 @@ func (d *detector) jtag() {
 	}
 	if !d.has("dap_id") {
 		d.skip("jtag", detectNeedsDAP, false)
+		return
+	}
+	if cloudRefusedAny(d.res) { // SWD was refused by the connection: JTAG would be too
+		d.skip("jtag", detectCloudRefused, false)
 		return
 	}
 	req := map[string]any{"tck": pins["tck"], "tms": pins["tms"], "tdi": pins["tdi"], "tdo": pins["tdo"], "trst": trst,
