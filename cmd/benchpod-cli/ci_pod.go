@@ -54,6 +54,10 @@ type networkPod struct {
 	usbNet bool
 }
 
+// DialedAddr is the address the pod was last reached at, with the port that says the transport:
+// host:8443 when the connection went over TLS, the plaintext host:8080 otherwise; "" before the first.
+func (p *networkPod) DialedAddr() string { return p.client.LastDialAddr() }
+
 func (p *networkPod) Command(ctx context.Context, req map[string]any) (json.RawMessage, error) {
 	return p.client.Command(ctx, req)
 }

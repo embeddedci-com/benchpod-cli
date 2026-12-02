@@ -46,6 +46,31 @@ type ciConnected struct {
 	hwAddr string // BENCHPOD_HW_ADDR, "" off the network
 }
 
+// dialedPod is a pod on a network link that knows where its last connection went.
+type dialedPod interface{ DialedAddr() string }
+
+// childAddr is addr as the children (the SDK, scripts) should dial it. The CLI reaches a LAN pod
+// named host:8080 over TLS on 8443 when the pod has it, but the SDK reads an explicit :8080 as
+// plaintext, which an HTTPS-only pod (firmware 4.0 default) resets: every pytest test then failed
+// with "connection reset by peer". So children get the address the CLI actually connected to.
+func (c *ciConnected) childAddr(addr string) string {
+	if addr == "" {
+		return ""
+	}
+	if p, ok := c.pod.(dialedPod); ok {
+		if d := p.DialedAddr(); d != "" {
+			return d
+		}
+	}
+	return addr
+}
+
+// childConn is BENCHPOD_CONNECTION for children.
+func (c *ciConnected) childConn() string { return c.childAddr(c.conn) }
+
+// childHWAddr is BENCHPOD_HW_ADDR for children ("" off the network).
+func (c *ciConnected) childHWAddr() string { return c.childAddr(c.hwAddr) }
+
 type ciRunner struct {
 	cfg   *ci.Config
 	opts  ciOptions
@@ -407,8 +432,8 @@ func (r *ciRunner) childEnv(step string) []string {
 		"EMBEDDEDCI_RUN_STEP":    step,
 		"EMBEDDEDCI_RUN_T0":      strconv.FormatFloat(float64(r.t0.UnixNano())/1e9, 'f', 6, 64),
 		"EMBEDDEDCI_KEEP_TRACES": r.cfg.Keep,
-		"BENCHPOD_CONNECTION":    r.conn.conn,
-		"BENCHPOD_HW_ADDR":       r.conn.hwAddr,
+		"BENCHPOD_CONNECTION":    r.conn.childConn(),
+		"BENCHPOD_HW_ADDR":       r.conn.childHWAddr(),
 		"BENCHPOD_LEASE":         "\x00",
 	}
 	if r.conn.hwAddr == "" {
