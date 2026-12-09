@@ -109,12 +109,15 @@ type RunOptions struct {
 	Capture  *CaptureOption // record the pins during the run (the capture option); nil: none
 	TimeoutS float64        // the pod stops the run after this long (0: the pod's default, 60 s)
 	// The timing options (firmware API.md "Timing levels"); the zero value sends none.
-	Require      string        // "bounded": refuse the run when a body step would run best effort
-	TriggerOut   string        // a pin: a 1 us pulse at t0
-	MarkSteps    string        // a pin: toggles with every body step
-	AllowOverlap bool          // schedule conflicts run, and the later step is marked
-	Async        bool          // start, then poll; needs a Commander that keeps one connection
-	Poll         time.Duration // status poll interval of an async run (default 100 ms)
+	Require      string // "bounded": refuse the run when a body step would run best effort
+	TriggerOut   string // a pin: a 1 us pulse at t0
+	MarkSteps    string // a pin: toggles with every body step
+	AllowOverlap bool   // schedule conflicts run, and the later step is marked
+	// start_on (firmware API.md "Waiting for an edge"): t0 is an edge on a pin. StartOn is nil for none.
+	StartOn        *StartOn
+	StartTimeoutMS int           // how long to wait for the edge (0: the pod's default, 10 s)
+	Async          bool          // start, then poll; needs a Commander that keeps one connection
+	Poll           time.Duration // status poll interval of an async run (default 100 ms)
 	// Interrupt delivers Ctrl-C: the run is aborted (the pod runs finally) and its result read.
 	// A second delivery stops waiting for it.
 	Interrupt <-chan struct{}
@@ -140,6 +143,40 @@ func (o RunOptions) timingFields() map[string]any {
 	}
 	return m
 }
+
+// StartOn is the start_on run option: the run is prepared and armed, then t0 is this edge.
+type StartOn struct {
+	LA   string // a pin: LA6 or a wiring name
+	Edge string // rising, falling or edge (either)
+}
+
+// ParseStartOn reads --start-on's value: PIN or PIN:EDGE, where PIN is an LA channel number, LA<n> or a
+// wiring name and EDGE is rising (the default), falling or edge.
+func ParseStartOn(v string) (*StartOn, error) {
+	v = strings.TrimSpace(v)
+	pin, edge := v, "rising"
+	if i := strings.LastIndex(v, ":"); i >= 0 {
+		pin, edge = strings.TrimSpace(v[:i]), strings.ToLower(strings.TrimSpace(v[i+1:]))
+	}
+	switch edge {
+	case "rising", "falling", "edge":
+	default:
+		return nil, fmt.Errorf("--start-on edge is rising, falling or edge, not %q", edge)
+	}
+	if pin == "" || strings.ContainsAny(pin, " \t\"") {
+		return nil, fmt.Errorf("--start-on takes a pin and an optional edge, such as 6, LA6:falling or TRIG:edge, not %q", v)
+	}
+	if n, err := strconv.Atoi(pin); err == nil {
+		if n < 1 || n > 14 {
+			return nil, fmt.Errorf("--start-on: LA channel %d is not 1 to 14", n)
+		}
+		pin = "LA" + pin
+	}
+	return &StartOn{LA: pin, Edge: edge}, nil
+}
+
+// HasWait says an edge-wait option is set: the pod needs the sequence_wait feature.
+func (o RunOptions) HasWait() bool { return o.StartOn != nil }
 
 // Outcome is a finished run.
 type Outcome struct {
@@ -180,6 +217,12 @@ func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
 	for k, v := range o.timingFields() {
 		req[k] = v
 	}
+	if o.StartOn != nil {
+		req["start_on"] = map[string]any{"la": o.StartOn.LA, "edge": o.StartOn.Edge}
+		if o.StartTimeoutMS > 0 {
+			req["start_timeout_ms"] = o.StartTimeoutMS
+		}
+	}
 	if o.Capture != nil {
 		req["capture"] = o.Capture.JSON()
 	}
@@ -188,6 +231,13 @@ func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
 		limit = time.Duration(o.TimeoutS * float64(time.Second))
 	}
 	limit += slack
+	if o.StartOn != nil { // timeout_s counts from the wait for the edge; the wait itself comes before it
+		start := 10 * time.Second
+		if o.StartTimeoutMS > 0 {
+			start = time.Duration(o.StartTimeoutMS) * time.Millisecond
+		}
+		limit += start
+	}
 	if o.Async {
 		req["async"] = true
 		return r.async(ctx, req, limit)

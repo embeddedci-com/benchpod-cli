@@ -357,3 +357,56 @@ func TestFormatUS(t *testing.T) {
 		}
 	}
 }
+
+func TestStartOnReachesTheRunRequest(t *testing.T) {
+	so, err := ParseStartOn("TRIG:falling")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := RunOptions{StartOn: so, StartTimeoutMS: 2500}
+	if !opts.HasWait() || opts.HasTiming() {
+		t.Fatal("start_on is a wait option, not a timing option")
+	}
+	if (RunOptions{}).HasWait() {
+		t.Fatal("no start_on, no wait option")
+	}
+	pod := &fakePod{result: `{"ok":true,"run_id":7,"status":"done","steps":[],"faults":[],"checks":[]}`}
+	if _, err := Run(context.Background(), pod, opts); err != nil {
+		t.Fatal(err)
+	}
+	var run map[string]any
+	for _, r := range pod.reqs {
+		if r["op"] == "run" {
+			run = r
+		}
+	}
+	got, _ := run["start_on"].(map[string]any)
+	if got["la"] != "TRIG" || got["edge"] != "falling" || run["start_timeout_ms"] != 2500 {
+		t.Fatalf("run request %v", run)
+	}
+	pod = &fakePod{result: `{"ok":true,"run_id":7,"status":"done","steps":[],"faults":[],"checks":[]}`}
+	if _, err := Run(context.Background(), pod, RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range pod.reqs {
+		if _, ok := r["start_on"]; ok {
+			t.Fatalf("start_on sent without the option: %v", r)
+		}
+	}
+}
+
+func TestRenderShowsWaitsAndT0(t *testing.T) {
+	r, err := ParseResult([]byte(`{"ok":true,"run_id":1,"status":"done","t0_source":"start_on",` +
+		`"start_on":{"la":6,"edge":"edge","timeout_us":10000000,"seen":true,"waited_us":50},"steps":[` +
+		`{"i":0,"line":3,"cmd":"wait_for","sec":"body","planned_us":0,"la":2,"edge":"rising","timeout_us":1000,"issued_us":3,"end_us":300,"ok":true,"measured_us":295,"waited_us":292,"edge_from_poll":true}],"faults":[],"checks":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	r.Render(&b, "f.py", "pod", false)
+	for _, want := range []string{"t0: either edge on LA6 after waiting 50 us", "rising edge on LA2 at 295 us (poll time), waited 292 us"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in\n%s", want, b.String())
+		}
+	}
+}
