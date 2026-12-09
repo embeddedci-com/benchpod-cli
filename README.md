@@ -1495,12 +1495,28 @@ program with a best-effort step, `--require hard` one with a step that would not
 exit code 2, like a source error. The timing flags need pod firmware with the `sequence_timing`
 feature; on an older pod the command stops with exit code 7 before anything is sent.
 
+**Waiting for an edge** (pod firmware with the `sequence_wait` feature, features revision 34, gateware 70 or
+later). In the sequence, `bp.wait_for(rising("ACK"), timeout=10 * ms)` (`falling(pin)` and `edge(pin)` too, or
+`bp.wait_for("ACK", edge="rising", timeout=...)`) stops the body until that pin has the edge, and the steps
+after it are timed from the edge on the FPGA's clock. The first one comes at least 60 us after the edge (2.06 ms
+when the timeout is over 100 ms; a closer step moves to that time and says `after the edge`). The wait is a row
+with the level `wait` and a note: `rising edge on LA2 at 1.204 ms, waited 1.200 ms` (the edge's time since t0, and how
+long the pod waited; `seen N us late` when the pod saw the edge later than its detection time). No edge within the
+timeout is a `wait_timeout` fault (the DUT's: verdict `failed`), the steps after it do not run and `finally`
+does. The pin must be an input: BP0113 (`seq_wait_unavailable`) refuses a pin the pod drives.
+`--start-on PIN[:EDGE]` makes t0 itself an edge: the pod prepares and arms the whole run, then waits for the
+edge on PIN (`rising`, `falling` or `edge`; default rising) for `--start-timeout` (default 10 s) and the body
+runs from it. The first line of the output says what t0 was (`t0: rising edge on LA6 after waiting 3.400 ms`, or
+`t0: timer` without `--start-on`). No edge in time is a `start_timeout` fault (the bench's: verdict `error`) and
+nothing in the body ran. `--start-on` cannot be combined with `--trigger-out` or `--capture` (BP0113; `bp.wait_for`
+works with `--capture`). With `--capture` the default channels include the pins the waits watch.
+
 `Ctrl-C` aborts the run: the pod stops the body, runs the `finally` block and the result is printed.
 A second `Ctrl-C` stops waiting. The global `--timeout` is how long the pod lets the run take
 (default 60 s, at most 600 s).
 
 Exit code 0: the verdict is passed (the run is done with no failing fault and no failed check). 1: it failed, errored, was inconclusive or was aborted. 2: the
-source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111, BP0112); the
+source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111, BP0112, BP0113); the
 error is printed as `FILE:LINE:COL: message` and the fix. 3 to 7 as for
 any command (BP0105 is 4, busy).
 
@@ -1508,11 +1524,13 @@ any command (BP0105 is 4, busy).
 |-----------|---------|---------|
 | `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
 | `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
-| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`, and for hard steps `fpga_ts`, `ran_bounded`, `guarantee_broken`), `faults` (a timing fault may have `guarantee_broken`), `checks`, `timing` (`bounded_steps`, `hard_steps`, `fpga` with `clk_hz`, `t0_ts`, `ppm`, `arm_ns`, `status_ns`, `slack_ns`, `prep_ns`, `check_ns`, `gap_ns`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out` and `mark_steps`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
+| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`, and for hard steps `fpga_ts`, `ran_bounded`, `guarantee_broken`; a `wait_for` step has `la`, `edge`, `timeout_us`, `measured_us` (the edge), `waited_us`, `seen_late_us`, `fpga_ts`, and the step after it may have `after_edge`), `faults` (a timing fault may have `guarantee_broken`), `checks`, `timing` (`bounded_steps`, `hard_steps`, `fpga` with `clk_hz`, `t0_ts`, `ppm`, `arm_ns`, `status_ns`, `slack_ns`, `prep_ns`, `check_ns`, `gap_ns`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out`, `mark_steps`, and `t0_source` (`timer` or `start_on`), `start_on` and `t0_edge_fpga_ts`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
 | `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; `hard`: when one would run below hard (needs the `sequence_hard` feature, gateware 70 or later). The error names the first one and its line. |
 | `--trigger-out` | (none) | A pin (an LA channel number, `LA9` or a wiring name) that gets a 1 us high pulse at t0, for a scope or logic analyzer. When the first bounded step is within about 23 us of t0 the pulse rides in that step's write. |
 | `--mark-steps` | (none) | A pin that is driven low before t0 and toggles with every body step (in the same write as a bounded step), and goes low again when the body ends. |
 | `--allow-overlap` | `false` | Run steps that collide on one resource anyway and mark the later one (`overlaps step N`), instead of refusing the run (BP0110). A write that would hold interrupts off for over 60 us is always refused. |
+| `--start-on` | (none) | Start the run on an edge: `PIN` or `PIN:EDGE`, where PIN is an LA channel number, `LA6` or a wiring name and EDGE is `rising` (default), `falling` or `edge` (either). t0 is that edge. Needs `sequence_wait`; not with `--trigger-out` or `--capture`. |
+| `--start-timeout` | `10s` | How long `--start-on` waits for its edge (`500ms`, `30s`; 1 ms to 10 min). No edge in time fails the run (`start_timeout`, verdict `error`) with nothing run. |
 | `--capture` | off | Record the pins during the run and show when each step really happened (see below). `--capture=1,2,READY` names the LA channels (numbers, `laN` or wiring names); alone it uses the pins the program drives, or all 14. |
 | `--capture-adc` | (none) | Also record the ADC from this source: `ext`, `cal1`, `cal2` or `current_in`. On its own it records the ADC only. |
 | `--capture-rate` | the pod picks | LA sample rate of the capture, for example `12MHz` (24 MHz divided by a whole number, at most 12 MS/s). |
@@ -1523,6 +1541,7 @@ benchpod seq run pulse.py::pulse --arg width=1ms
 benchpod seq run boot.py::boot --arg hold=5ms --wiring-profile nucleo --json
 benchpod seq run edge.py::edge --require bounded --trigger-out LA9 --mark-steps LA10
 benchpod seq run pulse.py::pulse --capture --save pulse.vcd
+benchpod seq run after_trigger.py::go --start-on TRIG:falling --start-timeout 30s
 ```
 
 **Measured runs** (`--capture`, pod firmware with the `sequence_capture` feature): the pod records

@@ -290,6 +290,41 @@ func DrivenChannels(pins map[int]StepPin) []int {
 	return out
 }
 
+// waitRe finds a bp.wait_for call and its first argument: rising("ACK"), falling(6), edge("LA7") or a bare
+// pin as in wait_for("ACK", edge="rising", timeout=...).
+var waitRe = regexp.MustCompile(`wait_for\(\s*(?:(?:rising|falling|edge)\(\s*)?(?:"([^"]+)"|'([^']+)'|([0-9]+))`)
+
+// WaitChannels is the LA channels the bp.wait_for calls of src watch (the ones it can name), sorted.
+func WaitChannels(src *Source, names map[string]int) []int {
+	set := map[int]bool{}
+	for _, m := range waitRe.FindAllStringSubmatch(src.Text, -1) {
+		arg := m[1] + m[2] + m[3]
+		if n, ok := ResolvePin(arg, names); ok {
+			set[n] = true
+		}
+	}
+	var out []int
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// WithChannels is the sorted union of two channel lists.
+func WithChannels(a, b []int) []int {
+	set := map[int]bool{}
+	for _, n := range append(append([]int{}, a...), b...) {
+		set[n] = true
+	}
+	var out []int
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Ints(out)
+	return out
+}
+
 // ── measuring ───────────────────────────────────────────────────────────────────────────────────
 
 const (

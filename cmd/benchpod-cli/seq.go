@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/errcatalog"
 	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/seq"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
@@ -57,6 +58,8 @@ type seqRunFlags struct {
 	triggerOut   string
 	markSteps    string
 	allowOverlap bool
+	startOn      string        // --start-on PIN[:EDGE]: t0 is that edge on the pin
+	startTimeout time.Duration // --start-timeout: how long to wait for it (0: the pod's default, 10 s)
 
 	capture     bool   // --capture: record the pins during the run
 	captureLA   string // --capture=LIST: the channels (numbers, laN or wiring names); "" the ones the program drives
@@ -92,6 +95,13 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			"body step, and --allow-overlap runs steps that collide on one resource (BP0110) and marks them.\n" +
 			"A PIN is an LA channel number, LA5 or a wiring name. A bounded step that starts more than 2 us\n" +
 			"late is a warning, not a failure.\n\n" +
+			"A sequence can wait for the DUT with bp.wait_for(rising(\"ACK\"), timeout=10 * ms) (falling and edge\n" +
+			"too): the steps after it are timed from the edge on the FPGA clock, the first at least 60 us\n" +
+			"after it (2.06 ms when the timeout is over 100 ms). The table shows the edge each wait saw and how long\n" +
+			"it waited; no edge in time is a wait_timeout fault. --start-on PIN[:rising|falling|edge] makes t0 an\n" +
+			"external edge: the pod prepares and arms the run, then waits for it for --start-timeout (default 10 s),\n" +
+			"and a missing edge is a start_timeout fault with nothing run. It cannot be combined with --trigger-out or\n" +
+			"--capture (BP0113). Both need pod firmware with sequence_wait.\n\n" +
 			"Exit codes: 0 the run is done with no fault, 1 it failed or was aborted, 2 the\n" +
 			"source does not compile or the program is refused at its line (the error is printed as\n" +
 			"FILE:LINE:COL: message with the fix; BP0110 and BP0111 are of this kind), and\n" +
@@ -133,6 +143,8 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&f.triggerOut, "trigger-out", "", "a pin (LA channel, LA5 or a wiring name) that gets a 1 us pulse at t0")
 	cmd.Flags().StringVar(&f.markSteps, "mark-steps", "", "a pin that toggles with every body step")
 	cmd.Flags().BoolVar(&f.allowOverlap, "allow-overlap", false, "run steps that collide on one resource and mark them, instead of refusing the run")
+	cmd.Flags().StringVar(&f.startOn, "start-on", "", "start the run on an edge: PIN or PIN:EDGE (6, LA6:falling, TRIG:edge; EDGE is rising, falling or edge)")
+	cmd.Flags().DurationVar(&f.startTimeout, "start-timeout", 0, "how long --start-on waits for its edge, e.g. 500ms or 30s (default 10s, at most 10m)")
 	cmd.Flags().StringVar(&f.captureLA, "capture", "", "record the pins during the run and show when each step really happened; =LIST names the LA channels (1,2,READY), default the pins the program drives")
 	cmd.Flags().Lookup("capture").NoOptDefVal = "*"
 	cmd.Flags().StringVar(&f.captureADC, "capture-adc", "", "also record the ADC from this source: ext, cal1, cal2 or current_in")
@@ -252,6 +264,9 @@ func seqErr(what, file string, err error) error {
 	loc, ok := seq.Locate(err)
 	if !ok {
 		if pe, isPod := tcpclient.AsPodError(err); isPod {
+			if startOn := startOnRefusal(pe); startOn != "" {
+				return &shownRefusal{msg: what + ": the pod refused: " + startOn, pe: pe}
+			}
 			return refusedError(what, pe)
 		}
 		return fmt.Errorf("%s: %w", what, err)
@@ -262,6 +277,25 @@ func seqErr(what, file string, err error) error {
 	pe, _ := tcpclient.AsPodError(err)
 	coded, _ := codedRefusal(pe)
 	return &shownRefusal{msg: fmt.Sprintf("%s:%d: %s", file, loc.Line, coded), pe: pe}
+}
+
+// startOnRefusal words BP0113 for start_on, which has no step ("Step -1 (line 0)"): the reason, the pod's
+// detail and its fix. "" for any other refusal.
+func startOnRefusal(pe *tcpclient.PodError) string {
+	if !strings.EqualFold(strings.TrimSpace(pe.Code), "BP0113") {
+		return ""
+	}
+	if step, ok := pe.Args["step"].(float64); !ok || step != -1 {
+		return ""
+	}
+	reason, _ := pe.Args["reason"].(string)
+	detail, _ := pe.Args["detail"].(string)
+	fix, _ := pe.Args["fix"].(string)
+	text := fmt.Sprintf("BP0113: start_on cannot wait for its edge (%s): %s", reason, strings.TrimSpace(detail))
+	if strings.TrimSpace(fix) != "" {
+		text += "; " + strings.TrimSpace(fix)
+	}
+	return text + " (" + errcatalog.DocsURL("BP0113") + ")"
 }
 
 func runSeqCheck(g *globalFlags, target string, jsonOut bool, out io.Writer) error {
@@ -369,7 +403,40 @@ func (f seqRunFlags) normalized() (seqRunFlags, error) {
 			return f, usageErrorf("%s takes a pin: an LA channel number, LA5 or a wiring name, not %q", name, *p)
 		}
 	}
+	if f.startOn == "" {
+		if f.startTimeout != 0 {
+			return f, usageErrorf("--start-timeout is how long --start-on waits for its edge: give --start-on too")
+		}
+		return f, nil
+	}
+	if _, err := seq.ParseStartOn(f.startOn); err != nil {
+		return f, usageErrorf("%v", err)
+	}
+	if f.startTimeout < 0 || f.startTimeout > 10*time.Minute || (f.startTimeout > 0 && f.startTimeout < time.Millisecond) {
+		return f, usageErrorf("--start-timeout is 1ms to 10m, not %s", f.startTimeout)
+	}
+	if f.triggerOut != "" {
+		return f, usageErrorf("--start-on cannot be combined with --trigger-out: t0 is the external edge, not the pod's own (BP0113)")
+	}
+	if f.capture || f.captureADC != "" {
+		return f, usageErrorf("--start-on cannot be combined with --capture: a run's capture cannot start on an edge yet (BP0113); capture without --start-on, or use bp.wait_for in the body")
+	}
 	return f, nil
+}
+
+// requireSeqWait refuses ahead when the pod's features table has no sequence_wait: a pod without it would
+// not know bp.wait_for or ignore --start-on. A status that cannot be read is not a reason to stop.
+func requireSeqWait(c seq.Commander, limit time.Duration, what string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	if ok, err := features.Has(raw, "sequence_wait"); err == nil && !ok {
+		return &updatePodError{msg: what + " needs pod firmware that can wait for an edge (sequence_wait): update the pod with `benchpod flash-self`, or run without it"}
+	}
+	return nil
 }
 
 // requireSeqTiming refuses ahead when the pod's features table has no sequence_timing: a pod
@@ -430,8 +497,21 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	}
 	opts := seq.RunOptions{Args: args, Wiring: wiring, Async: f.async, Interrupt: interrupt,
 		Require: f.require, TriggerOut: f.triggerOut, MarkSteps: f.markSteps, AllowOverlap: f.allowOverlap, Capture: capOpt}
+	if f.startOn != "" {
+		opts.StartOn, _ = seq.ParseStartOn(f.startOn) // checked in normalized
+		opts.StartTimeoutMS = int(f.startTimeout / time.Millisecond)
+	}
 	if g.timeout > 0 {
 		opts.TimeoutS = g.timeout.Seconds()
+	}
+	if opts.HasWait() || strings.Contains(src.Text, "wait_for") {
+		what := "bp.wait_for"
+		if opts.HasWait() {
+			what = "--start-on"
+		}
+		if err := requireSeqWait(c, g.effectiveTimeout(seqCompileTimeout), what); err != nil {
+			return err
+		}
 	}
 	if opts.HasTiming() {
 		if err := requireSeqTiming(c, g.effectiveTimeout(seqCompileTimeout), f.require); err != nil {
@@ -483,7 +563,7 @@ func seqCaptureOption(g *globalFlags, src *seq.Source, f seqRunFlags, warn io.Wr
 			o.LA = append(o.LA, n)
 		}
 	case f.captureLA == "*" || o.ADC == "":
-		o.LA = seq.DrivenChannels(pins)
+		o.LA = seq.WithChannels(seq.DrivenChannels(pins), seq.WaitChannels(src, names))
 		if len(o.LA) == 0 {
 			for n := 1; n <= 14; n++ {
 				o.LA = append(o.LA, n)

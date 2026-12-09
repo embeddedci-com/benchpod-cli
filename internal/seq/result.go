@@ -27,6 +27,22 @@ type Result struct {
 	} `json:"mark_steps"`
 	// Capture is the run's capture report (a run with the capture option).
 	Capture *CaptureInfo `json:"capture"`
+	// T0Source is "timer" (the run started when the pod was ready) or "start_on" (t0 is an edge); StartOn is
+	// that edge's report and T0EdgeFPGATS where it falls on the FPGA counter (firmware with sequence_wait).
+	T0Source     string       `json:"t0_source"`
+	StartOn      *StartOnInfo `json:"start_on"`
+	T0EdgeFPGATS *int64       `json:"t0_edge_fpga_ts"`
+}
+
+// StartOnInfo is the result's start_on object: the edge the run started on. Seen is false when no edge
+// came within the timeout (a start_timeout fault, nothing ran). Times are microseconds.
+type StartOnInfo struct {
+	LA         int      `json:"la"`
+	Edge       string   `json:"edge"`
+	TimeoutUS  int64    `json:"timeout_us"`
+	Seen       bool     `json:"seen"`
+	WaitedUS   *float64 `json:"waited_us"`
+	SeenLateUS *float64 `json:"seen_late_us"`
 }
 
 // Timing is the run's summary of its bounded and hard steps.
@@ -100,6 +116,19 @@ type Step struct {
 	FPGATS          *int64 `json:"fpga_ts"`
 	RanBounded      bool   `json:"ran_bounded"`
 	GuaranteeBroken bool   `json:"guarantee_broken"`
+	// A bp.wait_for step (Cmd "wait_for", firmware with sequence_wait): the pin and edge it watched, its timeout,
+	// when the edge happened (EdgeUS, microseconds since t0; "measured_us" in the pod's JSON), how long the wait
+	// took (WaitedUS), how late the pod saw it (SeenLateUS: the steps after it moved by that much) and whether the
+	// edge's time is the pod's poll time because the FPGA sync edges failed (EdgeFromPoll). AfterEdge marks the
+	// first step after a wait (or start_on's edge) that moved to the reaction time.
+	LA           *int     `json:"la"`
+	Edge         string   `json:"edge"`
+	TimeoutUS    *int64   `json:"timeout_us"`
+	EdgeUS       *float64 `json:"measured_us"`
+	WaitedUS     *float64 `json:"waited_us"`
+	SeenLateUS   *float64 `json:"seen_late_us"`
+	EdgeFromPoll bool     `json:"edge_from_poll"`
+	AfterEdge    bool     `json:"after_edge"`
 
 	// Set by Measure from the capture (microseconds since t0): when the effect was seen, its
 	// difference from the plan, and a pulse's width.
@@ -213,12 +242,100 @@ func (r *Result) failures() int {
 // that ran its whole command, "-" for a setup step.
 func (s Step) level() string {
 	switch {
+	case s.IsWait():
+		return "wait"
 	case s.Level != "":
 		return s.Level
 	case s.Unsplit && s.Sec != "setup":
 		return "best_effort"
 	}
 	return "-"
+}
+
+// IsWait says the step is a bp.wait_for.
+func (s Step) IsWait() bool { return s.Cmd == "wait_for" }
+
+// edgeWord is an edge as words: "rising edge", "either edge".
+func edgeWord(e string) string {
+	if e == "edge" {
+		return "either edge"
+	}
+	if e == "" {
+		e = "rising"
+	}
+	return e + " edge"
+}
+
+// FormatFloatUS is a time in microseconds with a fraction as "250.5 us" or "1.250 ms".
+func FormatFloatUS(us float64) string {
+	if math.Abs(us) >= 1000 {
+		return fmt.Sprintf("%.3f ms", us/1000)
+	}
+	if us == math.Trunc(us) {
+		return fmt.Sprintf("%.0f us", us)
+	}
+	return fmt.Sprintf("%.1f us", us)
+}
+
+// waitNotes are the notes of a wait step (its edge and how long it waited) and of a step after one.
+func (s Step) waitNotes() []string {
+	var notes []string
+	if s.AfterEdge {
+		notes = append(notes, "after the edge")
+	}
+	if !s.IsWait() {
+		return notes
+	}
+	switch {
+	case s.EdgeUS != nil:
+		n := fmt.Sprintf("%s on LA%d at %s", edgeWord(s.Edge), derefInt(s.LA), FormatFloatUS(*s.EdgeUS))
+		if s.EdgeFromPoll {
+			n += " (poll time)"
+		}
+		if s.WaitedUS != nil {
+			n += ", waited " + FormatFloatUS(*s.WaitedUS)
+		}
+		if s.SeenLateUS != nil {
+			n += ", seen " + FormatFloatUS(*s.SeenLateUS) + " late"
+		}
+		notes = append(notes, n)
+	case s.OK != nil && !*s.OK && (s.Ran == nil || *s.Ran):
+		n := "no " + edgeWord(s.Edge) + " on LA" + fmt.Sprint(derefInt(s.LA))
+		if s.TimeoutUS != nil {
+			n += " within " + FormatUS(*s.TimeoutUS)
+		}
+		notes = append(notes, n)
+	}
+	return notes
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// t0Line says what t0 was: "t0: timer", or the edge the run started on and how long the pod waited for it.
+func (r *Result) t0Line() string {
+	if r.StartOn == nil {
+		if r.T0Source == "" {
+			return ""
+		}
+		return "t0: " + r.T0Source
+	}
+	so := r.StartOn
+	if !so.Seen {
+		return fmt.Sprintf("t0: %s on LA%d: none within %s", edgeWord(so.Edge), so.LA, FormatUS(so.TimeoutUS))
+	}
+	line := fmt.Sprintf("t0: %s on LA%d", edgeWord(so.Edge), so.LA)
+	if so.WaitedUS != nil {
+		line += " after waiting " + FormatFloatUS(*so.WaitedUS)
+	}
+	if so.SeenLateUS != nil {
+		line += ", seen " + FormatFloatUS(*so.SeenLateUS) + " late"
+	}
+	return line
 }
 
 // FormatUS is a time in microseconds as "250 us" or "1.250 ms".
@@ -240,6 +357,9 @@ func us(p *int64) string {
 // file names the source in fault lines; where names the pod.
 func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	fmt.Fprintf(w, "%s run %d on %s\n", file, r.RunID, where)
+	if line := r.t0Line(); line != "" {
+		fmt.Fprintln(w, line)
+	}
 	if len(r.Steps) > 0 {
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
 		head := "  LINE\tSECTION\tCOMMAND\tLEVEL\tPLANNED\tISSUED\tLATE\t"
@@ -263,6 +383,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			case s.OK != nil && !*s.OK:
 				notes = append(notes, "failed")
 			}
+			notes = append(notes, s.waitNotes()...)
 			if s.RanBounded {
 				notes = append(notes, "ran bounded")
 			}
