@@ -107,11 +107,37 @@ type RunOptions struct {
 	Args     map[string]any // the sequence's parameters
 	Wiring   map[string]any // name to LA channel; nil: the pod uses its stored default profile
 	TimeoutS float64        // the pod stops the run after this long (0: the pod's default, 60 s)
-	Async    bool           // start, then poll; needs a Commander that keeps one connection
-	Poll     time.Duration  // status poll interval of an async run (default 100 ms)
+	// The timing options (firmware API.md "Timing levels"); the zero value sends none.
+	Require      string        // "bounded": refuse the run when a body step would run best effort
+	TriggerOut   string        // a pin: a 1 us pulse at t0
+	MarkSteps    string        // a pin: toggles with every body step
+	AllowOverlap bool          // schedule conflicts run, and the later step is marked
+	Async        bool          // start, then poll; needs a Commander that keeps one connection
+	Poll         time.Duration // status poll interval of an async run (default 100 ms)
 	// Interrupt delivers Ctrl-C: the run is aborted (the pod runs finally) and its result read.
 	// A second delivery stops waiting for it.
 	Interrupt <-chan struct{}
+}
+
+// HasTiming says a timing option is set: the pod needs the sequence_timing feature (a pod without
+// it would run the program and ignore the option).
+func (o RunOptions) HasTiming() bool { return len(o.timingFields()) > 0 }
+
+func (o RunOptions) timingFields() map[string]any {
+	m := map[string]any{}
+	if o.Require != "" {
+		m["require"] = o.Require
+	}
+	if o.TriggerOut != "" {
+		m["trigger_out"] = o.TriggerOut
+	}
+	if o.MarkSteps != "" {
+		m["mark_steps"] = o.MarkSteps
+	}
+	if o.AllowOverlap {
+		m["allow_overlap"] = true
+	}
+	return m
 }
 
 // Outcome is a finished run.
@@ -149,6 +175,9 @@ func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
 	}
 	if o.TimeoutS > 0 {
 		req["timeout_s"] = o.TimeoutS
+	}
+	for k, v := range o.timingFields() {
+		req[k] = v
 	}
 	limit := defaultTimeout
 	if o.TimeoutS > 0 {
@@ -346,10 +375,11 @@ type Location struct {
 }
 
 // IsCompileError says the code is one the compiler or the run's preparation gives for the source
-// itself (BP0097 to BP0104): a mistake in the sequence, not a pod or run state.
+// itself (BP0097 to BP0104, and BP0110 and BP0111, the schedule check and the required timing
+// level): a mistake in the sequence, not a pod or run state.
 func (l Location) IsCompileError() bool {
 	n, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(l.Code), "BP"))
-	return err == nil && n >= 97 && n <= 104
+	return err == nil && (n >= 97 && n <= 104 || n == 110 || n == 111)
 }
 
 func argInt(args map[string]any, key string) (int, bool) {
@@ -387,6 +417,10 @@ func Locate(err error) (Location, bool) {
 			break
 		}
 	}
+	// The schedule and level refusals name the steps in their message (the detail only says why).
+	if e, ok := errcatalog.Lookup(pe.Code); ok && isTimingCode(l.Code) {
+		l.Message = strings.TrimSpace(errcatalog.Fill(e.Message, pe.Args))
+	}
 	if l.Message == "" {
 		l.Message = strings.TrimSpace(pe.Reason)
 	}
@@ -400,6 +434,8 @@ func Locate(err error) (Location, bool) {
 	}
 	return l, true
 }
+
+func isTimingCode(code string) bool { return code == "BP0110" || code == "BP0111" }
 
 // Format is the error as "file:LINE:COL: message" and the fix on the next line.
 func (l Location) Format(file string) string {

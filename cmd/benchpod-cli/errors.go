@@ -140,6 +140,12 @@ type usageError struct{ err error }
 func (e *usageError) Error() string { return e.err.Error() }
 func (e *usageError) Unwrap() error { return e.err }
 
+// updatePodError is a pod whose firmware lacks what the command needs, found by the CLI before it
+// sent anything (exit code 7, like BP0002).
+type updatePodError struct{ msg string }
+
+func (e *updatePodError) Error() string { return e.msg }
+
 // usageErrorf is a usage error built like fmt.Errorf.
 func usageErrorf(format string, args ...any) error {
 	return &usageError{err: fmt.Errorf(format, args...)}
@@ -161,6 +167,10 @@ func exitCode(err error) int {
 	var dout *detectOutcome
 	if errors.As(err, &dout) {
 		return dout.code
+	}
+	var upod *updatePodError
+	if errors.As(err, &upod) {
+		return exitUpdatePod
 	}
 	var upd *tcpclient.UpdateRequiredError
 	if errors.As(err, &upd) {

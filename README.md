@@ -1462,27 +1462,51 @@ from the pod's default wiring profile, or the one `--wiring-profile` names.
 ### `benchpod seq run FILE.py::FUNCTION`
 
 Compile the function on the pod and run it. It prints a table with one row per step (the file line,
-the section, the command, the planned time, the time the step started and how late it was), the faults
-with their file lines, the function's return value and one verdict line. Times are microseconds
-since the start of the section (the body, or `finally`).
+the section, the command, its timing level, the planned time, the time the step started and how late
+it was), a summary of the bounded steps, the faults with their file lines, the function's return value
+and one verdict line. Times are microseconds since the start of the section (the body, or `finally`).
+
+Each body step runs at one of two timing levels, shown in the `LEVEL` column. `bounded`: only an FPGA
+write that the pod prepared before the run happens at the deadline, so the step starts within 2 us of
+its planned time. That is `gpio` on one pin (`high`, `low`, `set`, `open_drain`, `input`, `release`),
+`gpio.pulse` / `la_step`, `trigger_out`, `dac_output` levels, `power_on` / `power_off` (`5v`, `external`),
+`can.write` (up to 32 bytes), `spi.xfer` (up to 12 bytes), `i2c.write` (1 to 6 bytes), `adc_read` (a source
+already routed, no `range`) and `sensor.fault` (`no_response`, `bus_stuck`) / `sensor.fault_clear`, each when its
+conditions hold (see the SDK's sequences page for them). `best_effort`: the whole command runs at its deadline, as a
+single command would (tens of us to ms). `setup()` and `finally` steps are always best effort. A step
+with no `sleep` or `at` before it is moved after the previous step on its resource (`chained`).
+
+A bounded step that starts more than 2 us late is a warning (`timing`), not a failure: the step ran
+and the exit code is not changed. Before anything moves, the pod checks the schedule: a gap the program
+asks for (a `sleep` or `at`) that is shorter than the resource needs (two writes on the FPGA link, a
+step train that starts while another runs) is refused with BP0110, and `--require bounded` refuses a
+program with a best-effort step (BP0111). Both are printed as `FILE:LINE: message` and the fix, with
+exit code 2, like a source error. The timing flags need pod firmware with the `sequence_timing`
+feature; on an older pod the command stops with exit code 7 before anything is sent.
 
 `Ctrl-C` aborts the run: the pod stops the body, runs the `finally` block and the result is printed.
 A second `Ctrl-C` stops waiting. The global `--timeout` is how long the pod lets the run take
 (default 60 s, at most 600 s).
 
 Exit code 0: the run is done with no fault and no failed check. 1: it failed or was aborted. 2: the
-source does not compile; the error is printed as `FILE:LINE:COL: message` and the fix. 3 to 7 as for
+source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111); the
+error is printed as `FILE:LINE:COL: message` and the fix. 3 to 7 as for
 any command (BP0105 is 4, busy).
 
 | Flag      | Default | Purpose |
 |-----------|---------|---------|
 | `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
 | `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
-| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`), `faults`, `checks`. |
+| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`), `faults`, `checks`, `timing` (`bounded_steps`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out` and `mark_steps`. |
+| `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; the error names the first one and its line. |
+| `--trigger-out` | (none) | A pin (an LA channel number, `LA9` or a wiring name) that gets a 1 us high pulse at t0, for a scope or logic analyzer. When the first bounded step is within about 23 us of t0 the pulse rides in that step's write. |
+| `--mark-steps` | (none) | A pin that is driven low before t0 and toggles with every body step (in the same write as a bounded step), and goes low again when the body ends. |
+| `--allow-overlap` | `false` | Run steps that collide on one resource anyway and mark the later one (`overlaps step N`), instead of refusing the run (BP0110). A write that would hold interrupts off for over 60 us is always refused. |
 
 ```bash
 benchpod seq run pulse.py::pulse --arg width=1ms
 benchpod seq run boot.py::boot --arg hold=5ms --wiring-profile nucleo --json
+benchpod seq run edge.py::edge --require bounded --trigger-out LA9 --mark-steps LA10
 ```
 
 ### `benchpod seq check FILE.py::FUNCTION`
