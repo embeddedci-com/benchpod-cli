@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/seq"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 	"github.com/spf13/cobra"
@@ -46,9 +48,13 @@ func newSeqCmd(g *globalFlags) *cobra.Command {
 }
 
 type seqRunFlags struct {
-	args    []string
-	async   bool
-	jsonOut bool
+	args         []string
+	async        bool
+	jsonOut      bool
+	require      string
+	triggerOut   string
+	markSteps    string
+	allowOverlap bool
 }
 
 func newSeqRunCmd(g *globalFlags) *cobra.Command {
@@ -66,8 +72,18 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			"or the one --wiring-profile names: its pin names can be used in the sequence.\n\n" +
 			"Ctrl-C aborts the run: the pod stops the body, runs the finally block and the result is\n" +
 			"printed. --async starts the run and polls it over one connection instead of waiting for the\n" +
-			"answer. Exit codes: 0 the run is done with no fault, 1 it failed or was aborted, 2 the\n" +
-			"source does not compile (the error is printed as FILE:LINE:COL: message with the fix), and\n" +
+			"answer.\n\n" +
+			"Each body step runs at a timing level, shown in the LEVEL column: bounded (only an FPGA write\n" +
+			"the pod prepared before the run happens at the deadline, within 2 us: gpio on one pin,\n" +
+			"gpio.pulse and trigger_out) or best_effort (the whole command runs at its deadline).\n" +
+			"--require bounded refuses a program with a best-effort step (BP0111). --trigger-out PIN gives\n" +
+			"a 1 us pulse on PIN at t0 for a scope or logic analyzer, --mark-steps PIN toggles PIN with every\n" +
+			"body step, and --allow-overlap runs steps that collide on one resource (BP0110) and marks them.\n" +
+			"A PIN is an LA channel number, LA5 or a wiring name. A bounded step that starts more than 2 us\n" +
+			"late is a warning, not a failure.\n\n" +
+			"Exit codes: 0 the run is done with no fault, 1 it failed or was aborted, 2 the\n" +
+			"source does not compile or the program is refused at its line (the error is printed as\n" +
+			"FILE:LINE:COL: message with the fix; BP0110 and BP0111 are of this kind), and\n" +
 			"the usual 3 to 7 for a pod that refuses, is busy (BP0105, another sequence runs), is\n" +
 			"unreachable or too old.",
 		Example: "  # a 1 ms pulse on a named pin\n" +
@@ -94,6 +110,10 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 	cmd.Flags().StringArrayVar(&f.args, "arg", nil, "a parameter of the function as name=value, repeatable (1ms, 250us and 2s are seconds)")
 	cmd.Flags().BoolVar(&f.async, "async", false, "start the run and poll it, instead of waiting for the pod's answer")
 	cmd.Flags().BoolVar(&f.jsonOut, "json", false, "print the pod's result as JSON")
+	cmd.Flags().StringVar(&f.require, "require", "", "refuse the run when a body step would not run at this timing level (bounded)")
+	cmd.Flags().StringVar(&f.triggerOut, "trigger-out", "", "a pin (LA channel, LA5 or a wiring name) that gets a 1 us pulse at t0")
+	cmd.Flags().StringVar(&f.markSteps, "mark-steps", "", "a pin that toggles with every body step")
+	cmd.Flags().BoolVar(&f.allowOverlap, "allow-overlap", false, "run steps that collide on one resource and mark them, instead of refusing the run")
 	return cmd
 }
 
@@ -286,6 +306,44 @@ func wiringNames(w *podWiring) map[string]any {
 	return m
 }
 
+var seqPinPattern = regexp.MustCompile(`^[0-9]+$`)
+
+// normalized checks the timing flags: --require takes bounded (or hard, which the pod refuses
+// until it has hardware-timed steps), a pin is an LA channel number, LA<n> or a wiring name.
+func (f seqRunFlags) normalized() (seqRunFlags, error) {
+	switch f.require {
+	case "", "bounded", "hard":
+	default:
+		return f, usageErrorf("--require takes bounded, not %q", f.require)
+	}
+	for name, p := range map[string]*string{"--trigger-out": &f.triggerOut, "--mark-steps": &f.markSteps} {
+		*p = strings.TrimSpace(*p)
+		if seqPinPattern.MatchString(*p) {
+			*p = "LA" + *p
+		}
+		if strings.ContainsAny(*p, " \t\"") {
+			return f, usageErrorf("%s takes a pin: an LA channel number, LA5 or a wiring name, not %q", name, *p)
+		}
+	}
+	return f, nil
+}
+
+// requireSeqTiming refuses ahead when the pod's features table has no sequence_timing: a pod
+// without it would run the program and ignore the timing options. A status that cannot be read is
+// not a reason to stop: the run reports its own refusal.
+func requireSeqTiming(c seq.Commander, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	if ok, err := features.Has(raw, "sequence_timing"); err == nil && !ok {
+		return &updatePodError{msg: "--require, --trigger-out, --mark-steps and --allow-overlap need pod firmware with timing levels (sequence_timing): update the pod with `benchpod flash-self`, or run without them"}
+	}
+	return nil
+}
+
 func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer, interrupt <-chan struct{}) error {
 	file, src, err := seqSource(target)
 	if err != nil {
@@ -294,6 +352,9 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	args, err := seq.ParseArgs(f.args)
 	if err != nil {
 		return &usageError{err: err}
+	}
+	if f, err = f.normalized(); err != nil {
+		return err
 	}
 	wiring, err := seqWiring(g, warn)
 	if err != nil {
@@ -310,9 +371,15 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	if err != nil {
 		return seqErr("seq run", file, err)
 	}
-	opts := seq.RunOptions{Args: args, Wiring: wiring, Async: f.async, Interrupt: interrupt}
+	opts := seq.RunOptions{Args: args, Wiring: wiring, Async: f.async, Interrupt: interrupt,
+		Require: f.require, TriggerOut: f.triggerOut, MarkSteps: f.markSteps, AllowOverlap: f.allowOverlap}
 	if g.timeout > 0 {
 		opts.TimeoutS = g.timeout.Seconds()
+	}
+	if opts.HasTiming() {
+		if err := requireSeqTiming(c, g.effectiveTimeout(seqCompileTimeout)); err != nil {
+			return err
+		}
 	}
 	res, err := seq.Run(context.Background(), c, opts)
 	if err != nil {
