@@ -1463,10 +1463,16 @@ from the pod's default wiring profile, or the one `--wiring-profile` names.
 
 Compile the function on the pod and run it. It prints a table with one row per step (the file line,
 the section, the command, its timing level, the planned time, the time the step started and how late
-it was), a summary of the bounded steps, the faults with their file lines, the function's return value
+it was), a summary of the hard and bounded steps, the faults with their file lines, the function's return value
 and one verdict line. Times are microseconds since the start of the section (the body, or `finally`).
 
-Each body step runs at one of two timing levels, shown in the `LEVEL` column. `bounded`: only an FPGA
+Each body step runs at one of three timing levels, shown in the `LEVEL` column. `hard`: nothing runs on
+the CPU at the deadline. The pod writes the step's FPGA frames into the gateware's arm buffer before it,
+and a timer edge applies them, so the step lands within one FPGA clock (41.7 ns) of its plan, checked on
+the FPGA's own timestamp (measured on the bench: within +-0.05 us). That needs gateware 70 or later and
+room for the arm: `gpio` steps about 41 us or more apart all run hard, closer ones alternate hard and
+bounded or stay bounded; steps on I2C (power) or CAN, `setup()` and `finally` steps never run hard.
+The `LATE` column of a hard step is in ns. `bounded`: only an FPGA
 write that the pod prepared before the run happens at the deadline, so the step starts within 2 us of
 its planned time. That is `gpio` on one pin (`high`, `low`, `set`, `open_drain`, `input`, `release`),
 `gpio.pulse` / `la_step`, `trigger_out`, `dac_output` levels, `power_on` / `power_off` (`5v`, `external`),
@@ -1477,10 +1483,15 @@ single command would (tens of us to ms). `setup()` and `finally` steps are alway
 with no `sleep` or `at` before it is moved after the previous step on its resource (`chained`).
 
 A bounded step that starts more than 2 us late is a warning (`timing`), not a failure: the step ran
-and the exit code is not changed. Before anything moves, the pod checks the schedule: a gap the program
+and the exit code is not changed. A hard step is different: one that lands off its plan by more than
+84 ns (one FPGA clock plus the counter's sync), is deferred by a frame on the link, collides, is not
+applied as armed, or whose arm failed so it ran bounded (`ran bounded` in the notes) is a `timing`
+fault with `guarantee_broken`, and it fails the run (verdict `error`, exit code 1). The summary line
+`hard: N steps, worst late X ns, P ppm` comes from the run's `timing` (`hard_steps`, and `fpga.ppm`,
+the FPGA clock against the sequence clock); without `fpga` (the sync failed) the steps ran bounded. Before anything moves, the pod checks the schedule: a gap the program
 asks for (a `sleep` or `at`) that is shorter than the resource needs (two writes on the FPGA link, a
 step train that starts while another runs) is refused with BP0110, and `--require bounded` refuses a
-program with a best-effort step (BP0111). Both are printed as `FILE:LINE: message` and the fix, with
+program with a best-effort step, `--require hard` one with a step that would not run hard (BP0111). Both are printed as `FILE:LINE: message` and the fix, with
 exit code 2, like a source error. The timing flags need pod firmware with the `sequence_timing`
 feature; on an older pod the command stops with exit code 7 before anything is sent.
 
@@ -1497,8 +1508,8 @@ any command (BP0105 is 4, busy).
 |-----------|---------|---------|
 | `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
 | `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
-| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`), `faults`, `checks`, `timing` (`bounded_steps`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out` and `mark_steps`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
-| `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; the error names the first one and its line. |
+| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`, and for hard steps `fpga_ts`, `ran_bounded`, `guarantee_broken`), `faults` (a timing fault may have `guarantee_broken`), `checks`, `timing` (`bounded_steps`, `hard_steps`, `fpga` with `clk_hz`, `t0_ts`, `ppm`, `arm_ns`, `status_ns`, `slack_ns`, `prep_ns`, `check_ns`, `gap_ns`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out` and `mark_steps`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
+| `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; `hard`: when one would run below hard (needs the `sequence_hard` feature, gateware 70 or later). The error names the first one and its line. |
 | `--trigger-out` | (none) | A pin (an LA channel number, `LA9` or a wiring name) that gets a 1 us high pulse at t0, for a scope or logic analyzer. When the first bounded step is within about 23 us of t0 the pulse rides in that step's write. |
 | `--mark-steps` | (none) | A pin that is driven low before t0 and toggles with every body step (in the same write as a bounded step), and goes low again when the body ends. |
 | `--allow-overlap` | `false` | Run steps that collide on one resource anyway and mark the later one (`overlaps step N`), instead of refusing the run (BP0110). A write that would hold interrupts off for over 60 us is always refused. |
