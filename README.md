@@ -1488,8 +1488,8 @@ feature; on an older pod the command stops with exit code 7 before anything is s
 A second `Ctrl-C` stops waiting. The global `--timeout` is how long the pod lets the run take
 (default 60 s, at most 600 s).
 
-Exit code 0: the run is done with no fault and no failed check. 1: it failed or was aborted. 2: the
-source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111); the
+Exit code 0: the verdict is passed (the run is done with no failing fault and no failed check). 1: it failed, errored, was inconclusive or was aborted. 2: the
+source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111, BP0112); the
 error is printed as `FILE:LINE:COL: message` and the fix. 3 to 7 as for
 any command (BP0105 is 4, busy).
 
@@ -1497,17 +1497,40 @@ any command (BP0105 is 4, busy).
 |-----------|---------|---------|
 | `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
 | `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
-| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`), `faults`, `checks`, `timing` (`bounded_steps`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out` and `mark_steps`. |
+| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`), `faults`, `checks`, `timing` (`bounded_steps`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out` and `mark_steps`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
 | `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; the error names the first one and its line. |
 | `--trigger-out` | (none) | A pin (an LA channel number, `LA9` or a wiring name) that gets a 1 us high pulse at t0, for a scope or logic analyzer. When the first bounded step is within about 23 us of t0 the pulse rides in that step's write. |
 | `--mark-steps` | (none) | A pin that is driven low before t0 and toggles with every body step (in the same write as a bounded step), and goes low again when the body ends. |
 | `--allow-overlap` | `false` | Run steps that collide on one resource anyway and mark the later one (`overlaps step N`), instead of refusing the run (BP0110). A write that would hold interrupts off for over 60 us is always refused. |
+| `--capture` | off | Record the pins during the run and show when each step really happened (see below). `--capture=1,2,READY` names the LA channels (numbers, `laN` or wiring names); alone it uses the pins the program drives, or all 14. |
+| `--capture-adc` | (none) | Also record the ADC from this source: `ext`, `cal1`, `cal2` or `current_in`. On its own it records the ADC only. |
+| `--capture-rate` | the pod picks | LA sample rate of the capture, for example `12MHz` (24 MHz divided by a whole number, at most 12 MS/s). |
+| `--save`  | (none)  | Write the capture to FILE: a VCD of the LA channels; the ADC counts go to `FILE.adc.csv`. |
 
 ```bash
 benchpod seq run pulse.py::pulse --arg width=1ms
 benchpod seq run boot.py::boot --arg hold=5ms --wiring-profile nucleo --json
 benchpod seq run edge.py::edge --require bounded --trigger-out LA9 --mark-steps LA10
+benchpod seq run pulse.py::pulse --capture --save pulse.vcd
 ```
+
+**Measured runs** (`--capture`, pod firmware with the `sequence_capture` feature): the pod records
+the LA channels (and the ADC with `--capture-adc`) on its own clock from 100 us before the start to
+1 ms after the last step. The table gets a MEASURED and an ERROR column (measured minus planned,
+in microseconds since t0) for `gpio`, `trigger_out` and pulse (`gpio.pulse`, `la_step`) steps whose
+pin the CLI can read from the source line (a name from the wiring profile, `"LA5"` or a number; a
+pin held in a variable is not measured). A step is matched to the nearest edge of the right
+direction within 25 us of its effect (a best-effort step: 50 us before to 2 ms after its start); a
+pulse also shows its width. Other steps show `-`. The CLI does no windowed checks (`stays_in`,
+`settles_within`); use the Python SDK for those. Reading the samples needs a LAN or USB
+connection (not embeddedci.com). A capture the pod cannot arm is refused with BP0112 and the fix.
+The memory holds 5.4 ms at 12 MS/s, 49 ms at 4 MS/s and 0.69 s at 3 MS/s; a longer window is cut
+and the capture line says `truncated`.
+
+The last line is the verdict: `passed`, `failed` (a fault of the device under test or a failed
+`check`), `error` (a fault of the bench: a step the pod could not run) or `inconclusive` (the run
+stopped early with no failing fault). `timing`, `capture` and `unsplit` faults are warnings and do not
+fail the run. Exit code 0 is a `passed` verdict.
 
 ### `benchpod seq check FILE.py::FUNCTION`
 

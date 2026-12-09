@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -55,6 +57,12 @@ type seqRunFlags struct {
 	triggerOut   string
 	markSteps    string
 	allowOverlap bool
+
+	capture     bool   // --capture: record the pins during the run
+	captureLA   string // --capture=LIST: the channels (numbers, laN or wiring names); "" the ones the program drives
+	captureADC  string // --capture-adc SRC
+	captureRate float64
+	save        string // --save FILE
 }
 
 func newSeqRunCmd(g *globalFlags) *cobra.Command {
@@ -95,8 +103,16 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			"  #           sleep(width)\n" +
 			"  #       finally:\n" +
 			"  #           bp.gpio(\"READY\").low()",
-		Args: cobra.ExactArgs(1),
+		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			target, err := seqRunTarget(&f, args)
+			if err != nil {
+				return err
+			}
+			f.capture = f.capture || f.captureADC != ""
+			if !f.capture && (f.save != "" || f.captureRate > 0) {
+				return usageErrorf("--save and --capture-rate need --capture or --capture-adc")
+			}
 			out, closeOut, err := resolveOutput(g.outputFilename)
 			if err != nil {
 				return fmt.Errorf("seq run: open output: %w", err)
@@ -104,17 +120,43 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			defer closeOut()
 			intr, stop := interruptChan()
 			defer stop()
-			return runSeqRun(g, args[0], f, out, cmd.ErrOrStderr(), intr)
+			return runSeqRun(g, target, f, out, cmd.ErrOrStderr(), intr)
 		},
 	}
 	cmd.Flags().StringArrayVar(&f.args, "arg", nil, "a parameter of the function as name=value, repeatable (1ms, 250us and 2s are seconds)")
 	cmd.Flags().BoolVar(&f.async, "async", false, "start the run and poll it, instead of waiting for the pod's answer")
-	cmd.Flags().BoolVar(&f.jsonOut, "json", false, "print the pod's result as JSON")
+	cmd.Flags().BoolVar(&f.jsonOut, "json", false, "print the pod's result as JSON (with --capture, each step also has measured_us, error_us and measured_width_us)")
 	cmd.Flags().StringVar(&f.require, "require", "", "refuse the run when a body step would not run at this timing level (bounded)")
 	cmd.Flags().StringVar(&f.triggerOut, "trigger-out", "", "a pin (LA channel, LA5 or a wiring name) that gets a 1 us pulse at t0")
 	cmd.Flags().StringVar(&f.markSteps, "mark-steps", "", "a pin that toggles with every body step")
 	cmd.Flags().BoolVar(&f.allowOverlap, "allow-overlap", false, "run steps that collide on one resource and mark them, instead of refusing the run")
+	cmd.Flags().StringVar(&f.captureLA, "capture", "", "record the pins during the run and show when each step really happened; =LIST names the LA channels (1,2,READY), default the pins the program drives")
+	cmd.Flags().Lookup("capture").NoOptDefVal = "*"
+	cmd.Flags().StringVar(&f.captureADC, "capture-adc", "", "also record the ADC from this source: ext, cal1, cal2 or current_in")
+	cmd.Flags().Var(newFrequencyValue(0, &f.captureRate), "capture-rate", "LA sample rate of the capture, e.g. 12MHz (default: the fastest that holds the run)")
+	cmd.Flags().StringVar(&f.save, "save", "", "write the capture to FILE (a VCD of the LA channels; the ADC counts go to FILE.adc.csv)")
 	return cmd
+}
+
+// seqRunTarget finds FILE.py::FUNCTION among the arguments. `--capture 1,2 f.py::fn` parses the
+// channel list as a first argument (the flag's value is optional), so it is taken as the list.
+func seqRunTarget(f *seqRunFlags, args []string) (string, error) {
+	var target string
+	for _, a := range args {
+		switch {
+		case strings.Contains(a, "::") && target == "":
+			target = a
+		case f.captureLA == "*" && !strings.Contains(a, "::"):
+			f.captureLA = a
+		default:
+			return "", usageErrorf("seq run takes FILE.py::FUNCTION (give a capture channel list as --capture=LIST)")
+		}
+	}
+	if target == "" {
+		return "", usageErrorf("seq run takes FILE.py::FUNCTION")
+	}
+	f.capture = f.captureLA != ""
+	return target, nil
 }
 
 func newSeqCheckCmd(g *globalFlags) *cobra.Command {
@@ -360,6 +402,14 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	if err != nil {
 		return err
 	}
+	var capOpt *seq.CaptureOption
+	var pins map[int]seq.StepPin
+	if f.capture {
+		capOpt, pins, err = seqCaptureOption(g, src, f, warn)
+		if err != nil {
+			return err
+		}
+	}
 	c, where, closeConn, err := seqOpen(g, "seq run", f.async)
 	if err != nil {
 		return err
@@ -372,7 +422,7 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		return seqErr("seq run", file, err)
 	}
 	opts := seq.RunOptions{Args: args, Wiring: wiring, Async: f.async, Interrupt: interrupt,
-		Require: f.require, TriggerOut: f.triggerOut, MarkSteps: f.markSteps, AllowOverlap: f.allowOverlap}
+		Require: f.require, TriggerOut: f.triggerOut, MarkSteps: f.markSteps, AllowOverlap: f.allowOverlap, Capture: capOpt}
 	if g.timeout > 0 {
 		opts.TimeoutS = g.timeout.Seconds()
 	}
@@ -385,8 +435,11 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	if err != nil {
 		return seqErr("seq run", file, err)
 	}
+	if capOpt != nil {
+		seqReadCapture(c, res.Result, pins, capOpt, f, warn)
+	}
 	if f.jsonOut {
-		fmt.Fprintln(out, strings.TrimSpace(string(res.Raw)))
+		fmt.Fprintln(out, seqJSON(res, capOpt != nil))
 	} else {
 		res.Result.Render(out, target, where, res.Interrupted)
 	}
@@ -394,4 +447,136 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		return &silentExit{code: exitError}
 	}
 	return nil
+}
+
+// seqCaptureOption turns the capture flags into the run option, and finds which LA channel each
+// source line drives so the steps can be matched to edges.
+func seqCaptureOption(g *globalFlags, src *seq.Source, f seqRunFlags, warn io.Writer) (*seq.CaptureOption, map[int]seq.StepPin, error) {
+	names := map[string]int{}
+	for k, v := range wiringNames(loadPodWiring(g, warn)) {
+		if n, ok := v.(int); ok {
+			names[k] = n
+		}
+	}
+	pins := seq.SourcePins(src, names)
+	o := &seq.CaptureOption{RateHz: f.captureRate}
+	switch f.captureADC {
+	case "", "ext", "cal1", "cal2", "current_in":
+		o.ADC = f.captureADC
+	default:
+		return nil, nil, usageErrorf("--capture-adc %q: use ext, cal1, cal2 or current_in", f.captureADC)
+	}
+	switch {
+	case f.captureLA != "" && f.captureLA != "*":
+		for _, a := range strings.Split(f.captureLA, ",") {
+			n, ok := seq.ResolvePin(a, names)
+			if !ok {
+				return nil, nil, usageErrorf("--capture: %q is not an LA channel (1 to 14, laN or a wiring name)", strings.TrimSpace(a))
+			}
+			o.LA = append(o.LA, n)
+		}
+	case f.captureLA == "*" || o.ADC == "":
+		o.LA = seq.DrivenChannels(pins)
+		if len(o.LA) == 0 {
+			for n := 1; n <= 14; n++ {
+				o.LA = append(o.LA, n)
+			}
+		}
+	}
+	return o, pins, nil
+}
+
+// seqReadCapture reads the run's samples back, matches the steps to them and saves them. A
+// failure is a warning: the run itself is done.
+func seqReadCapture(c seq.Commander, res *seq.Result, pins map[int]seq.StepPin, o *seq.CaptureOption, f seqRunFlags, warn io.Writer) {
+	if res.Capture == nil {
+		fmt.Fprintln(warn, "Warning: the pod's result has no capture: this firmware has no sequence_capture feature (update the pod)")
+		return
+	}
+	if !res.Capture.Readable() {
+		return
+	}
+	ch, ok := c.(seq.Chunker)
+	if !ok {
+		fmt.Fprintln(warn, "Warning: the capture cannot be read over embeddedci.com; use a LAN or USB connection to measure the steps")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s, err := seq.ReadCapture(ctx, ch)
+	if err != nil {
+		fmt.Fprintf(warn, "Warning: reading the capture failed: %v\n", err)
+		return
+	}
+	res.Measure(s, pins)
+	if f.save != "" {
+		if err := seqSave(f.save, s, o); err != nil {
+			fmt.Fprintf(warn, "Warning: %v\n", err)
+		}
+	}
+}
+
+func seqSave(path string, s *seq.Samples, o *seq.CaptureOption) error {
+	if len(s.LA) > 0 {
+		fh, err := os.Create(path)
+		if err != nil {
+			return fmt.Errorf("--save: %w", err)
+		}
+		err = s.WriteVCD(fh, o.LA)
+		if cerr := fh.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("--save: %w", err)
+		}
+	}
+	if len(s.ADC) > 0 {
+		ap := strings.TrimSuffix(path, filepath.Ext(path)) + ".adc.csv"
+		fh, err := os.Create(ap)
+		if err != nil {
+			return fmt.Errorf("--save: %w", err)
+		}
+		err = s.WriteADCCSV(fh)
+		if cerr := fh.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("--save: %w", err)
+		}
+	}
+	return nil
+}
+
+// seqJSON is the pod's result; with a capture each step also carries what was measured.
+func seqJSON(res *seq.Outcome, capture bool) string {
+	raw := strings.TrimSpace(string(res.Raw))
+	if !capture {
+		return raw
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(res.Raw, &doc) != nil {
+		return raw
+	}
+	var steps []map[string]json.RawMessage
+	if json.Unmarshal(doc["steps"], &steps) != nil || len(steps) != len(res.Result.Steps) {
+		return raw
+	}
+	for i, st := range res.Result.Steps {
+		for k, v := range map[string]*float64{"measured_us": st.MeasuredUS, "error_us": st.ErrorUS, "measured_width_us": st.WidthUS} {
+			if v != nil {
+				steps[i][k], _ = json.Marshal(math.Round(*v*1000) / 1000)
+			}
+		}
+	}
+	doc["steps"], _ = json.Marshal(steps)
+	v, reason := res.Result.Verdict()
+	doc["verdict"], _ = json.Marshal(v)
+	if reason != "" {
+		doc["verdict_reason"], _ = json.Marshal(reason)
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return string(b)
 }

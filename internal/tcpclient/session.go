@@ -95,6 +95,55 @@ func (s *Session) Command(ctx context.Context, req map[string]any) (json.RawMess
 	}
 }
 
+// Chunks sends req and returns every reply line of a chunked reply, like Client.Chunks, on the
+// session's connection (capture_read after a run polled with --async).
+func (s *Session) Chunks(ctx context.Context, req map[string]any) ([]json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.broken != nil {
+		return nil, fmt.Errorf("connection unusable after an earlier error: %w", s.broken)
+	}
+	deadline := time.Time{}
+	if d, ok := ctx.Deadline(); ok {
+		deadline = d
+	}
+	_ = s.conn.SetDeadline(deadline)
+	defer watchContext(ctx, s.conn)()
+
+	line, err := json.Marshal(tagRequest(req, false))
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+	if _, err := s.conn.Write(append(line, '\n')); err != nil {
+		s.broken = sessionErr(ctx, err)
+		return nil, fmt.Errorf("send request: %w", s.broken)
+	}
+	var out []json.RawMessage
+	for {
+		raw, err := s.reader.ReadBytes('\n')
+		if err != nil && len(strings.TrimSpace(string(raw))) == 0 {
+			s.broken = sessionErr(ctx, err)
+			return nil, s.broken
+		}
+		var head reply
+		if jerr := json.Unmarshal(raw, &head); jerr != nil {
+			s.broken = fmt.Errorf("parse reply: %w", jerr)
+			return nil, s.broken
+		}
+		switch head.Status {
+		case "error":
+			return nil, replyErrorAt(&head, s.addr)
+		case "ok", "chunk":
+		default:
+			return nil, fmt.Errorf("unexpected response status %q", head.Status)
+		}
+		out = append(out, json.RawMessage(append([]byte(nil), raw...)))
+		if !head.More {
+			return out, nil
+		}
+	}
+}
+
 // sessionErr is readErr plus the case where the socket deadline (set from ctx)
 // fires a moment before ctx itself reports done.
 func sessionErr(ctx context.Context, err error) error {

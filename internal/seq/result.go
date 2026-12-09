@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"text/tabwriter"
 )
@@ -24,6 +25,8 @@ type Result struct {
 	MarkSteps  *struct {
 		LA int `json:"la"`
 	} `json:"mark_steps"`
+	// Capture is the run's capture report (a run with the capture option).
+	Capture *CaptureInfo `json:"capture"`
 }
 
 // Timing is the run's summary of its bounded steps.
@@ -56,21 +59,27 @@ type Step struct {
 	IssuedUS  *int64          `json:"issued_us"`
 	EndUS     *int64          `json:"end_us"`
 	LateUS    *int64          `json:"late_us"`
+	EffectUS  *float64        `json:"effect_us"`
 	OK        *bool           `json:"ok"`
 	Ran       *bool           `json:"ran"`
 	Data      json.RawMessage `json:"data"`
 	// Timing level fields (firmware with sequence_timing): bounded or best_effort for a body step,
 	// the pod resource, and for a bounded step the time the change reached the pin (EffectUS), how
 	// long interrupts were off (MaskedNS) and how late its write started (LateNS).
-	Level        string   `json:"level"`
-	Resource     string   `json:"resource"`
-	EffectUS     *float64 `json:"effect_us"`
-	MaskedNS     *int64   `json:"masked_ns"`
-	LateNS       *int64   `json:"late_ns"`
-	ConflictWith *int     `json:"conflict_with"`
-	Trigger      bool     `json:"trigger"`
-	Chained      bool     `json:"chained"`
-	Unsplit      bool     `json:"unsplit"`
+	Level        string `json:"level"`
+	Resource     string `json:"resource"`
+	MaskedNS     *int64 `json:"masked_ns"`
+	LateNS       *int64 `json:"late_ns"`
+	ConflictWith *int   `json:"conflict_with"`
+	Trigger      bool   `json:"trigger"`
+	Chained      bool   `json:"chained"`
+	Unsplit      bool   `json:"unsplit"`
+
+	// Set by Measure from the capture (microseconds since t0): when the effect was seen, its
+	// difference from the plan, and a pulse's width.
+	MeasuredUS *float64 `json:"-"`
+	ErrorUS    *float64 `json:"-"`
+	WidthUS    *float64 `json:"-"`
 }
 
 // timingCat is the fault category of a bounded step that started later than its bound: a
@@ -102,24 +111,64 @@ func ParseResult(raw []byte) (*Result, error) {
 	return &r, nil
 }
 
-// Passed is true for a run that is done with no fault and no failed check.
-func (r *Result) Passed() bool {
-	if r.Status != "done" || r.failures() > 0 || (r.OK != nil && !*r.OK) {
+// failing says a fault fails the run under the default policy: timing, capture and unsplit faults
+// are warnings (the step ran).
+func failing(f Fault) bool {
+	switch f.Cat {
+	case "timing", "capture", "unsplit":
 		return false
+	}
+	return true
+}
+
+// benchOwned is a fault of the bench (the pod or the link), not of the device under test.
+func benchOwned(f Fault) bool {
+	switch f.Cat {
+	case "step_error", "connection", "start_timeout":
+		return true
+	}
+	return false
+}
+
+// Verdict is passed, failed (a fault of the device under test or a failed check), error (a fault
+// of the bench) or inconclusive (the run stopped early with no failing fault). The reason is empty
+// for passed.
+func (r *Result) Verdict() (verdict, reason string) {
+	for _, f := range r.Faults {
+		if failing(f) && benchOwned(f) {
+			return "error", fmt.Sprintf("%s: %s", dash(f.Cat), f.Message)
+		}
+	}
+	for _, f := range r.Faults {
+		if failing(f) {
+			return "failed", fmt.Sprintf("%s: %s", dash(f.Cat), f.Message)
+		}
 	}
 	for _, c := range r.Checks {
 		if !c.OK {
-			return false
+			return "failed", fmt.Sprintf("check at line %d: %s", c.Line, c.Message)
 		}
 	}
-	return true
+	if r.OK != nil && !*r.OK {
+		return "failed", "the pod reported the run as not ok"
+	}
+	if r.Status != "done" {
+		return "inconclusive", fmt.Sprintf("the run ended %s with no failing fault; the steps after the stop did not run", r.Status)
+	}
+	return "passed", ""
+}
+
+// Passed is true for a run whose verdict is passed.
+func (r *Result) Passed() bool {
+	v, _ := r.Verdict()
+	return v == "passed"
 }
 
 // failures counts the faults that fail a run: a timing fault is a warning.
 func (r *Result) failures() int {
 	n := 0
 	for _, f := range r.Faults {
-		if f.Cat != timingCat {
+		if failing(f) {
 			n++
 		}
 	}
@@ -159,7 +208,11 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	fmt.Fprintf(w, "%s run %d on %s\n", file, r.RunID, where)
 	if len(r.Steps) > 0 {
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "  LINE\tSECTION\tCOMMAND\tLEVEL\tPLANNED\tISSUED\tLATE\t")
+		head := "  LINE\tSECTION\tCOMMAND\tLEVEL\tPLANNED\tISSUED\tLATE\t"
+		if r.Capture != nil {
+			head += "MEASURED\tERROR\t"
+		}
+		fmt.Fprintln(tw, head)
 		var worst int64
 		for _, s := range r.Steps {
 			planned, issued, late := us(s.PlannedUS), us(s.IssuedUS), us(s.LateUS)
@@ -185,12 +238,21 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			if s.LateUS != nil && *s.LateUS > worst {
 				worst = *s.LateUS
 			}
+			if r.Capture != nil {
+				if w := widthNote(s.WidthUS); w != "" {
+					notes = append(notes, w)
+				}
+				fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), s.Cmd, s.level(), planned, issued, late,
+					usF(s.MeasuredUS, false), usF(s.ErrorUS, true), strings.Join(notes, ", "))
+				continue
+			}
 			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), s.Cmd, s.level(), planned, issued, late, strings.Join(notes, ", "))
 		}
 		tw.Flush()
 		fmt.Fprintf(w, "worst lateness: %s\n", FormatUS(worst))
 	}
 	r.renderTiming(w)
+	r.renderCapture(w)
 	warnings := 0
 	for _, f := range r.Faults {
 		loc := ""
@@ -202,7 +264,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			code = " (" + f.Code + ")"
 		}
 		label := "fault"
-		if f.Cat == timingCat {
+		if !failing(f) {
 			label = "warning"
 			warnings++
 		}
@@ -218,12 +280,6 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	if v := strings.TrimSpace(string(r.Value)); v != "" && v != "null" {
 		fmt.Fprintf(w, "value: %s\n", v)
 	}
-	verdict := r.Status
-	if r.Passed() {
-		verdict = "done"
-	} else if verdict == "done" {
-		verdict = "failed"
-	}
 	extra := ""
 	if interrupted {
 		extra = " (interrupted: the pod aborted the run and ran its finally block)"
@@ -232,7 +288,18 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	if warnings > 0 {
 		warned = fmt.Sprintf(", %d %s", warnings, plural(warnings, "warning", "warnings"))
 	}
-	fmt.Fprintf(w, "%s: %d steps, %d faults%s%s\n", verdict, len(r.Steps), r.failures(), warned, extra)
+	summary := r.Status
+	if r.Passed() {
+		summary = "done"
+	} else if summary == "done" {
+		summary = "failed"
+	}
+	fmt.Fprintf(w, "%s: %d steps, %d faults%s%s\n", summary, len(r.Steps), r.failures(), warned, extra)
+	if v, reason := r.Verdict(); reason != "" {
+		fmt.Fprintf(w, "verdict: %s (%s)\n", v, reason)
+	} else {
+		fmt.Fprintf(w, "verdict: %s\n", v)
+	}
 }
 
 func plural(n int, one, many string) string {
@@ -264,6 +331,52 @@ func (r *Result) renderTiming(w io.Writer) {
 	}
 	if m := r.MarkSteps; m != nil {
 		fmt.Fprintf(w, "mark_steps: LA%d toggled with every body step\n", m.LA)
+	}
+}
+
+// usF is a time in microseconds as "1000.30 us" (or ms), signed for an error; "-" when None.
+func usF(p *float64, signed bool) string {
+	if p == nil {
+		return "-"
+	}
+	sign := ""
+	if signed && *p >= 0 {
+		sign = "+"
+	}
+	if math.Abs(*p) >= 10000 {
+		return fmt.Sprintf("%s%.3f ms", sign, *p/1000)
+	}
+	return fmt.Sprintf("%s%.2f us", sign, *p)
+}
+
+func widthNote(w *float64) string {
+	if w == nil {
+		return ""
+	}
+	return "width " + usF(w, false)
+}
+
+func (r *Result) renderCapture(w io.Writer) {
+	c := r.Capture
+	if c == nil {
+		return
+	}
+	line := "capture:"
+	if c.LASamples > 0 {
+		line += fmt.Sprintf(" %d LA samples at %.3g MS/s", c.LASamples, c.LARateHz/1e6)
+	}
+	if c.ADCSamples > 0 {
+		line += fmt.Sprintf(" %d ADC samples at %.3g kS/s", c.ADCSamples, c.ADCRateHz/1e3)
+	}
+	if c.LASamples > 0 {
+		line += fmt.Sprintf(", t0 at sample %.2f (+-%.0f ns)", c.LAT0Sample, c.T0UncertaintyNS)
+	}
+	if c.Truncated {
+		line += ", truncated"
+	}
+	fmt.Fprintln(w, line)
+	if c.Error != nil {
+		fmt.Fprintf(w, "capture error: %s: %s\n", c.Error.Reason, c.Error.Message)
 	}
 }
 

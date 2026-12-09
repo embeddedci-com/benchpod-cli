@@ -106,6 +106,7 @@ func Compile(ctx context.Context, c Commander, src *Source, dryRun bool) (*Compi
 type RunOptions struct {
 	Args     map[string]any // the sequence's parameters
 	Wiring   map[string]any // name to LA channel; nil: the pod uses its stored default profile
+	Capture  *CaptureOption // record the pins during the run (the capture option); nil: none
 	TimeoutS float64        // the pod stops the run after this long (0: the pod's default, 60 s)
 	// The timing options (firmware API.md "Timing levels"); the zero value sends none.
 	Require      string        // "bounded": refuse the run when a body step would run best effort
@@ -178,6 +179,9 @@ func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
 	}
 	for k, v := range o.timingFields() {
 		req[k] = v
+	}
+	if o.Capture != nil {
+		req["capture"] = o.Capture.JSON()
 	}
 	limit := defaultTimeout
 	if o.TimeoutS > 0 {
