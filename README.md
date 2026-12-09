@@ -1469,7 +1469,10 @@ and one verdict line. Times are microseconds since the start of the section (the
 Each body step runs at one of two timing levels, shown in the `LEVEL` column. `bounded`: only an FPGA
 write that the pod prepared before the run happens at the deadline, so the step starts within 2 us of
 its planned time. That is `gpio` on one pin (`high`, `low`, `set`, `open_drain`, `input`, `release`),
-`gpio.pulse` / `la_step` and `trigger_out`. `best_effort`: the whole command runs at its deadline, as a
+`gpio.pulse` / `la_step`, `trigger_out`, `dac_output` levels, `power_on` / `power_off` (`5v`, `external`),
+`can.write` (up to 32 bytes), `spi.xfer` (up to 12 bytes), `i2c.write` (1 to 6 bytes), `adc_read` (a source
+already routed, no `range`) and `sensor.fault` (`no_response`, `bus_stuck`) / `sensor.fault_clear`, each when its
+conditions hold (see the SDK's sequences page for them). `best_effort`: the whole command runs at its deadline, as a
 single command would (tens of us to ms). `setup()` and `finally` steps are always best effort. A step
 with no `sleep` or `at` before it is moved after the previous step on its resource (`chained`).
 
