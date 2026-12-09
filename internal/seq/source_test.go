@@ -1,0 +1,125 @@
+package seq
+
+import (
+	"strings"
+	"testing"
+)
+
+const sample = `import time
+
+@on_pod
+def first(bp):
+    bp.power_on("3v3")
+
+class Rig:
+    @on_pod(pod="x")
+    def pulse(self, bp, width=1 * ms):
+        with setup():
+            bp.power_on("3v3")
+
+        try:
+            bp.gpio("BOOT0").high()
+            sleep(width)
+        finally:
+            bp.power_off("3v3")
+
+    def other(self):
+        pass
+
+def long_sig(
+    bp,
+    n=3,
+):
+    sleep(n * ms)
+`
+
+func TestExtractNestedWithDecorator(t *testing.T) {
+	s, err := Extract(sample, "pulse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "def pulse(self, bp, width=1 * ms):\n    with setup():\n        bp.power_on(\"3v3\")\n\n    try:\n        bp.gpio(\"BOOT0\").high()\n        sleep(width)\n    finally:\n        bp.power_off(\"3v3\")\n"
+	if s.Text != want {
+		t.Fatalf("text:\n%q\nwant\n%q", s.Text, want)
+	}
+	// the def is on line 9 of the file, so the pod's line 1 is file line 9
+	if s.LineOffset != 8 {
+		t.Fatalf("offset %d", s.LineOffset)
+	}
+	if got := strings.Split(sample, "\n")[s.LineOffset]; !strings.Contains(got, "def pulse") {
+		t.Fatalf("line at offset: %q", got)
+	}
+}
+
+func TestExtractFirstAndMultilineSignature(t *testing.T) {
+	s, err := Extract(sample, "first")
+	if err != nil || s.Text != "def first(bp):\n    bp.power_on(\"3v3\")\n" || s.LineOffset != 3 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	s, err = Extract(sample, "long_sig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Text != "def long_sig(\n    bp,\n    n=3,\n):\n    sleep(n * ms)\n" || s.LineOffset != 21 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestExtractErrors(t *testing.T) {
+	_, err := Extract(sample, "missing")
+	if err == nil || !strings.Contains(err.Error(), "first, long_sig, other, pulse") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := Extract("x = 1\n", "f"); err == nil {
+		t.Fatal("no defs")
+	}
+	big := "def f(bp):\n    x = \"" + strings.Repeat("a", MaxSourceBytes) + "\"\n"
+	if _, err := Extract(big, "f"); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("%v", err)
+	}
+	// CRLF files
+	s, err := Extract("def f(bp):\r\n    pass\r\n", "f")
+	if err != nil || s.Text != "def f(bp):\n    pass\n" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestSplitTarget(t *testing.T) {
+	f, fn, err := SplitTarget("dir/a.py::boot")
+	if err != nil || f != "dir/a.py" || fn != "boot" {
+		t.Fatal(f, fn, err)
+	}
+	for _, bad := range []string{"a.py", "a.py::", "::f", "a.py::f g"} {
+		if _, _, err := SplitTarget(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	got, err := ParseArgs([]string{"n=3", "on=true", "name=\"x y\"", "plain=hello", "w=1ms", "d=250us", "t=2s", "f=1.5", "l=[1,2]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"n": 3.0, "on": true, "name": "x y", "plain": "hello", "w": 0.001, "d": 0.00025, "t": 2.0, "f": 1.5}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %#v, want %#v", k, got[k], v)
+		}
+	}
+	if l, ok := got["l"].([]any); !ok || len(l) != 2 {
+		t.Errorf("l = %#v", got["l"])
+	}
+	for _, bad := range []string{"novalue", "1x=2", "a=1", "=3"} {
+		_, err := ParseArgs([]string{bad, "a=2"})
+		if bad == "a=1" {
+			if err == nil {
+				t.Errorf("duplicate accepted")
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

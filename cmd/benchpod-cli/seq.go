@@ -1,0 +1,330 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/embeddedci-com/benchpod-cli/internal/seq"
+	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
+	"github.com/spf13/cobra"
+)
+
+// ── seq ─────────────────────────────────────────────────────────────────────
+//
+// Timed sequences: a Python function (a small subset of the language) the pod compiles and runs
+// on its own clock, so each step starts at its deadline however slow the network is. The protocol
+// (the `sequence` command, firmware API.md "Timed sequences") lives in internal/seq.
+
+// seqCompileTimeout bounds a connection and a compile. A pod without sequences answers BP0002, which
+// has the update-the-pod exit code.
+const seqCompileTimeout = 30 * time.Second
+
+// silentExit is an exit code whose explanation was already printed (a failed run).
+type silentExit struct{ code int }
+
+func (e *silentExit) Error() string { return fmt.Sprintf("exit %d", e.code) }
+
+func newSeqCmd(g *globalFlags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "seq",
+		Short: "Run a timed sequence on the pod: a Python function whose steps start at their deadlines",
+		Long: "A sequence is a Python function (a small subset of Python) that the pod compiles and runs on\n" +
+			"its own clock, so the gaps between steps are set by the pod and not by the network.\n" +
+			"`benchpod seq check` compiles one without running it; `benchpod seq run` runs it and prints\n" +
+			"when each step was planned and when it started.",
+	}
+	cmd.AddCommand(newSeqRunCmd(g), newSeqCheckCmd(g))
+	return cmd
+}
+
+type seqRunFlags struct {
+	args    []string
+	async   bool
+	jsonOut bool
+}
+
+func newSeqRunCmd(g *globalFlags) *cobra.Command {
+	var f seqRunFlags
+	cmd := &cobra.Command{
+		Use:   "run FILE.py::FUNCTION",
+		Short: "Compile a function and run it on the pod, each step at its deadline",
+		Long: "Find FUNCTION in FILE.py (a decorator such as @on_pod above it is skipped), have the pod compile\n" +
+			"it and run it. Time 0 is the first step of the timed body; sleep(...) and at(...) set when\n" +
+			"the next step starts. The result lists every step with its planned and issued time and how\n" +
+			"late it started.\n\n" +
+			"--arg name=value gives a parameter of the function: JSON when it parses (3, true, \"text\"),\n" +
+			"a time with a unit (1ms, 250us, 2s) as seconds, else text. The global --timeout is how long\n" +
+			"the pod lets the run take (default 60 s, up to 600 s). The wiring profile is the pod's default,\n" +
+			"or the one --wiring-profile names: its pin names can be used in the sequence.\n\n" +
+			"Ctrl-C aborts the run: the pod stops the body, runs the finally block and the result is\n" +
+			"printed. --async starts the run and polls it over one connection instead of waiting for the\n" +
+			"answer. Exit codes: 0 the run is done with no fault, 1 it failed or was aborted, 2 the\n" +
+			"source does not compile (the error is printed as FILE:LINE:COL: message with the fix), and\n" +
+			"the usual 3 to 7 for a pod that refuses, is busy (BP0105, another sequence runs), is\n" +
+			"unreachable or too old.",
+		Example: "  # a 1 ms pulse on a named pin\n" +
+			"  benchpod seq run pulse.py::pulse --arg width=1ms\n\n" +
+			"  # pulse.py:\n" +
+			"  #   def pulse(bp, width=1 * ms):\n" +
+			"  #       try:\n" +
+			"  #           bp.gpio(\"READY\").high()\n" +
+			"  #           sleep(width)\n" +
+			"  #       finally:\n" +
+			"  #           bp.gpio(\"READY\").low()",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out, closeOut, err := resolveOutput(g.outputFilename)
+			if err != nil {
+				return fmt.Errorf("seq run: open output: %w", err)
+			}
+			defer closeOut()
+			intr, stop := interruptChan()
+			defer stop()
+			return runSeqRun(g, args[0], f, out, cmd.ErrOrStderr(), intr)
+		},
+	}
+	cmd.Flags().StringArrayVar(&f.args, "arg", nil, "a parameter of the function as name=value, repeatable (1ms, 250us and 2s are seconds)")
+	cmd.Flags().BoolVar(&f.async, "async", false, "start the run and poll it, instead of waiting for the pod's answer")
+	cmd.Flags().BoolVar(&f.jsonOut, "json", false, "print the pod's result as JSON")
+	return cmd
+}
+
+func newSeqCheckCmd(g *globalFlags) *cobra.Command {
+	var jsonOut bool
+	cmd := &cobra.Command{
+		Use:   "check FILE.py::FUNCTION",
+		Short: "Compile a function on the pod without running it: errors with their file line",
+		Long: "Have the pod compile FUNCTION and report its steps and parameters, or the error as\n" +
+			"FILE:LINE:COL: message with the fix. Nothing runs and the pod keeps no program. This asks the pod\n" +
+			"(a dry-run compile), so it needs a connection; no pin moves. Exit code 2 for a source error.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out, closeOut, err := resolveOutput(g.outputFilename)
+			if err != nil {
+				return fmt.Errorf("seq check: open output: %w", err)
+			}
+			defer closeOut()
+			return runSeqCheck(g, args[0], jsonOut, out)
+		},
+	}
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the answer as JSON")
+	return cmd
+}
+
+// interruptChan delivers each Ctrl-C (or SIGTERM) on the channel.
+func interruptChan() (<-chan struct{}, func()) {
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	ch := make(chan struct{}, 2)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-sig:
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	return ch, func() { signal.Stop(sig); close(done) }
+}
+
+// seqOpen connects to the pod. A run polled with --async needs one connection for everything: the
+// pod aborts a run when the connection that started it closes. A variable so tests can replace it.
+var seqOpen = func(g *globalFlags, what string, async bool) (seq.Commander, string, func(), error) {
+	spec, err := g.networkTarget(what)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), seqCompileTimeout)
+	defer cancel()
+	t, err := openPodTarget(ctx, spec)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w", what, err)
+	}
+	if c, ok := t.client.(*tcpclient.Client); ok && async {
+		s, err := c.Open(ctx)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return s, t.where(), func() { _ = s.Close() }, nil
+	}
+	return t.client, t.where(), func() {}, nil
+}
+
+// seqSource reads FILE.py::FUNCTION.
+func seqSource(target string) (file string, src *seq.Source, err error) {
+	file, fn, err := seq.SplitTarget(target)
+	if err != nil {
+		return "", nil, &usageError{err: err}
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return "", nil, fmt.Errorf("%s: %w", file, err)
+	}
+	src, err = seq.Extract(string(raw), fn)
+	if err != nil {
+		return "", nil, &usageError{err: fmt.Errorf("%s: %w", file, err)}
+	}
+	return file, src, nil
+}
+
+// seqErr words an error of a sequence command for the user: a source error as FILE:LINE:COL:
+// message and the fix (exit 2), a refusal that names a step's line with that line.
+func seqErr(what, file string, err error) error {
+	loc, ok := seq.Locate(err)
+	if !ok {
+		if pe, isPod := tcpclient.AsPodError(err); isPod {
+			return refusedError(what, pe)
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if loc.IsCompileError() {
+		return &usageError{err: errors.New(loc.Format(file))}
+	}
+	pe, _ := tcpclient.AsPodError(err)
+	coded, _ := codedRefusal(pe)
+	return &shownRefusal{msg: fmt.Sprintf("%s:%d: %s", file, loc.Line, coded), pe: pe}
+}
+
+func runSeqCheck(g *globalFlags, target string, jsonOut bool, out io.Writer) error {
+	file, src, err := seqSource(target)
+	if err != nil {
+		return err
+	}
+	c, where, closeConn, err := seqOpen(g, "seq check", false)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(seqCompileTimeout))
+	defer cancel()
+	info, err := seq.Compile(ctx, c, src, true)
+	if err != nil {
+		if jsonOut {
+			if loc, ok := seq.Locate(err); ok && loc.IsCompileError() {
+				b, _ := json.Marshal(map[string]any{"ok": false, "file": file, "code": loc.Code, "line": loc.Line,
+					"col": loc.Col, "message": loc.Message, "fix": loc.Fix})
+				fmt.Fprintln(out, string(b))
+			}
+		}
+		return seqErr("seq check", file, err)
+	}
+	if jsonOut {
+		params := info.Params
+		if params == nil {
+			params = []seq.Param{}
+		}
+		b, _ := json.Marshal(map[string]any{"ok": true, "file": file, "steps": info.Steps, "prog_bytes": info.ProgBytes, "params": params})
+		fmt.Fprintln(out, string(b))
+		return nil
+	}
+	fmt.Fprintf(out, "%s: compiles on %s (%d steps, %d program bytes)\n", target, where, info.Steps, info.ProgBytes)
+	if len(info.Params) > 0 {
+		var ps []string
+		for _, p := range info.Params {
+			if p.Required {
+				ps = append(ps, p.Name+" (required)")
+			} else {
+				ps = append(ps, p.Name)
+			}
+		}
+		fmt.Fprintf(out, "parameters (--arg name=value): %s\n", strings.Join(ps, ", "))
+	}
+	return nil
+}
+
+// seqWiring is the pin names of the wiring profile --wiring-profile names, as name to LA channel
+// for the run request. nil without that flag: the pod then uses its own default profile.
+func seqWiring(g *globalFlags, warn io.Writer) (map[string]any, error) {
+	if g.wiringProfile == "" {
+		return nil, nil
+	}
+	w := loadPodWiring(g, warn)
+	m := wiringNames(w)
+	if len(m) == 0 {
+		fmt.Fprintf(warn, "Warning: wiring profile %s names no pins; the sequence can use channel numbers only\n", g.wiringProfile)
+		return nil, nil
+	}
+	if b, _ := json.Marshal(m); len(b) > 480 {
+		return nil, usageErrorf("wiring profile %s has too many pin names to send with a run (%d bytes of 480)", g.wiringProfile, len(b))
+	}
+	return m, nil
+}
+
+// wiringNames lists a profile's roles and signal names with their LA channel.
+func wiringNames(w *podWiring) map[string]any {
+	if w == nil {
+		return nil
+	}
+	m := map[string]any{}
+	for role, la := range map[string]*int{"swd_swclk": w.SwdSwclk, "swd_swdio": w.SwdSwdio,
+		"jtag_tck": w.JtagTck, "jtag_tms": w.JtagTms, "jtag_tdi": w.JtagTdi, "jtag_tdo": w.JtagTdo, "jtag_trst": w.JtagTrst,
+		"i2c_sda": w.I2cSda, "i2c_scl": w.I2cScl, "spi_sclk": w.SpiSclk, "spi_mosi": w.SpiMosi,
+		"spi_miso": w.SpiMiso, "spi_cs": w.SpiCs, "uart_rx": w.UartRx, "uart_tx": w.UartTx} {
+		if la != nil {
+			m[role] = *la
+		}
+	}
+	for _, s := range w.Signals {
+		if s.Name != "" && s.LA >= 1 {
+			m[s.Name] = s.LA
+		}
+	}
+	return m
+}
+
+func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer, interrupt <-chan struct{}) error {
+	file, src, err := seqSource(target)
+	if err != nil {
+		return err
+	}
+	args, err := seq.ParseArgs(f.args)
+	if err != nil {
+		return &usageError{err: err}
+	}
+	wiring, err := seqWiring(g, warn)
+	if err != nil {
+		return err
+	}
+	c, where, closeConn, err := seqOpen(g, "seq run", f.async)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+	cctx, cancel := context.WithTimeout(context.Background(), seqCompileTimeout)
+	_, err = seq.Compile(cctx, c, src, false)
+	cancel()
+	if err != nil {
+		return seqErr("seq run", file, err)
+	}
+	opts := seq.RunOptions{Args: args, Wiring: wiring, Async: f.async, Interrupt: interrupt}
+	if g.timeout > 0 {
+		opts.TimeoutS = g.timeout.Seconds()
+	}
+	res, err := seq.Run(context.Background(), c, opts)
+	if err != nil {
+		return seqErr("seq run", file, err)
+	}
+	if f.jsonOut {
+		fmt.Fprintln(out, strings.TrimSpace(string(res.Raw)))
+	} else {
+		res.Result.Render(out, target, where, res.Interrupted)
+	}
+	if !res.Result.Passed() {
+		return &silentExit{code: exitError}
+	}
+	return nil
+}

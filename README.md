@@ -1430,6 +1430,71 @@ benchpod adc-range low
 benchpod adc-range test
 ```
 
+### `benchpod seq`
+
+Timed sequences (pod firmware with the `sequences` feature; older firmware answers "this pod's
+firmware is too old"). A sequence is a Python function, a small subset of the language, that the
+pod compiles and runs on its own clock. Each step starts at its deadline on the pod's clock, so
+the gaps between steps do not depend on the network, the USB link or embeddedci.com. The pod needs
+the `xip_seq` blob (`benchpod install-blobs`; without it BP0108). The pod runs one sequence at a
+time: another command during an `--async` run answers BP0105.
+
+```python
+# pulse.py
+@on_pod
+def pulse(bp, width=1 * ms):
+    try:
+        bp.gpio("READY").high()      # time 0
+        sleep(width)
+    finally:
+        bp.gpio("READY").low()       # always runs, also after Ctrl-C
+```
+
+```bash
+benchpod seq check pulse.py::pulse
+benchpod seq run pulse.py::pulse --arg width=1ms
+```
+
+The function is found by name at any indentation. A decorator line above it (`@on_pod`,
+`@on_pod(...)`) is skipped. The pod's line numbers are the file's. Pin names (`"READY"`) come
+from the pod's default wiring profile, or the one `--wiring-profile` names.
+
+### `benchpod seq run FILE.py::FUNCTION`
+
+Compile the function on the pod and run it. It prints a table with one row per step (the file line,
+the section, the command, the planned time, the time the step started and how late it was), the faults
+with their file lines, the function's return value and one verdict line. Times are microseconds
+since the start of the section (the body, or `finally`).
+
+`Ctrl-C` aborts the run: the pod stops the body, runs the `finally` block and the result is printed.
+A second `Ctrl-C` stops waiting. The global `--timeout` is how long the pod lets the run take
+(default 60 s, at most 600 s).
+
+Exit code 0: the run is done with no fault and no failed check. 1: it failed or was aborted. 2: the
+source does not compile; the error is printed as `FILE:LINE:COL: message` and the fix. 3 to 7 as for
+any command (BP0105 is 4, busy).
+
+| Flag      | Default | Purpose |
+|-----------|---------|---------|
+| `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
+| `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
+| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`), `faults`, `checks`. |
+
+```bash
+benchpod seq run pulse.py::pulse --arg width=1ms
+benchpod seq run boot.py::boot --arg hold=5ms --wiring-profile nucleo --json
+```
+
+### `benchpod seq check FILE.py::FUNCTION`
+
+Compile the function on the pod without keeping the program (a dry-run compile) and print its
+steps and parameters, or the error as `FILE:LINE:COL: message` with the fix (exit code 2). Nothing
+runs and no pin moves, but it needs a pod connection.
+
+| Flag     | Default | Purpose |
+|----------|---------|---------|
+| `--json` | `false` | Print `{"ok":true,"steps":N,"prog_bytes":N,"params":[...]}`, or for an error `{"ok":false,"code","line","col","message","fix"}`. |
+
 ### `benchpod sensor`
 
 Emulate sensors for the DUT (pod firmware with the `sensors` capability; older firmware

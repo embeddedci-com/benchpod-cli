@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -151,7 +152,7 @@ func newRootCmd() *cobra.Command {
 		}},
 		{"target", "The target (DUT) and analog I/O:", []*cobra.Command{
 			newFlashCmd(g), newSPIFlashCmd(g), newGenerateCmd(g), newCaptureCmd(g),
-			newMeasureCmd(g), newTestCmd(g), newADCRangeCmd(g), newSensorCmd(g), newI2CCmd(g), newExpansionCmd(g),
+			newMeasureCmd(g), newTestCmd(g), newADCRangeCmd(g), newSensorCmd(g), newSeqCmd(g), newI2CCmd(g), newExpansionCmd(g),
 			newDetectCmd(g), newUSBHostCmd(g), newUSBFlashCmd(g), newUSBCheckCmd(g), newUSBHIDCmd(g),
 		}},
 		{"ci", "Continuous integration:", []*cobra.Command{newCICmd(g)}},
@@ -194,6 +195,10 @@ func run(args []string) int {
 			log.Printf("%s", msg)
 		}
 		return code
+	}
+	var quiet *silentExit
+	if errors.As(err, &quiet) {
+		return quiet.code
 	}
 	log.Printf("%v", withSavedConnectionHint(withRefusalHint(err), savedConnectionUsed))
 	if cmd != nil && isCICommand(cmd) {

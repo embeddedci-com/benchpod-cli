@@ -158,6 +158,19 @@ var codeKinds = map[string]RefusalKind{
 	"BP0094": Refused,        // duplicate_json_key
 	"BP0095": Refused,        // prog_data_no_pull (informational: a warning_code)
 	"BP0096": Refused,        // vref_dut_missing
+	"BP0097": Refused,        // seq_compile_error
+	"BP0098": Refused,        // seq_unknown_builtin
+	"BP0099": Refused,        // seq_not_supported_yet
+	"BP0100": Refused,        // seq_bad_argument
+	"BP0101": Refused,        // seq_step_not_timed
+	"BP0102": Refused,        // seq_time_backwards
+	"BP0103": Refused,        // seq_too_long
+	"BP0104": Refused,        // seq_too_many_steps
+	"BP0105": Busy,           // seq_running
+	"BP0106": Refused,        // seq_no_program
+	"BP0107": FirmwareTooOld, // seq_table_mismatch
+	"BP0108": FirmwareTooOld, // seq_blob_missing
+	"BP0109": Refused,        // seq_result_gone
 }
 
 // CodeKind is the kind of a refusal code; ok is false for a code the table does not have.

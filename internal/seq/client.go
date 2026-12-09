@@ -1,0 +1,419 @@
+package seq
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/embeddedci-com/benchpod-cli/internal/errcatalog"
+	"github.com/embeddedci-com/benchpod-cli/internal/sensors"
+	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
+)
+
+// Commander sends one JSON command and returns its reply data: a *tcpclient.Client (one connection
+// per command), a *tcpclient.Session (one connection for all) or the embeddedci.com client.
+type Commander interface {
+	Command(ctx context.Context, req map[string]any) (json.RawMessage, error)
+}
+
+// Param is a sequence parameter, as the pod reports it after a compile.
+type Param struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+}
+
+// CompileInfo is the pod's answer to the last compile chunk.
+type CompileInfo struct {
+	Compiled  bool    `json:"compiled"`
+	ProgBytes int     `json:"prog_bytes"`
+	Steps     int     `json:"steps"`
+	Params    []Param `json:"params"`
+}
+
+func call(ctx context.Context, c Commander, req map[string]any) (map[string]json.RawMessage, error) {
+	req["cmd"] = "sequence"
+	raw, err := c.Command(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]json.RawMessage{}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("unexpected reply %s", strings.TrimSpace(string(raw)))
+		}
+	}
+	return out, nil
+}
+
+// CompileRequests are the compile commands for src, in order. The source goes out in chunks small
+// enough for a command over embeddedci.com (1280 bytes with the envelope).
+func CompileRequests(src *Source, dryRun bool) ([]map[string]any, error) {
+	data := []byte(src.Text)
+	total := len(data)
+	if total == 0 {
+		return nil, errors.New("the sequence is empty")
+	}
+	probe := map[string]any{"cmd": "sequence", "op": "compile", "offset": total, "total": total, "line_offset": src.LineOffset}
+	if dryRun {
+		probe["dry_run"] = true
+	}
+	size, err := sensors.ChunkSize(probe, sensors.MaxCommandBytes-sensors.CommandReserveBytes)
+	if err != nil {
+		return nil, err
+	}
+	var reqs []map[string]any
+	for off := 0; off < total; {
+		end := min(off+size, total)
+		req := map[string]any{"cmd": "sequence", "op": "compile", "offset": off, "total": total,
+			"line_offset": src.LineOffset, "data_b64": b64(data[off:end])}
+		if dryRun {
+			req["dry_run"] = true
+		}
+		reqs = append(reqs, req)
+		off = end
+	}
+	return reqs, nil
+}
+
+// Compile uploads src and has the pod compile it. With dryRun the pod keeps nothing.
+func Compile(ctx context.Context, c Commander, src *Source, dryRun bool) (*CompileInfo, error) {
+	reqs, err := CompileRequests(src, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	var last map[string]json.RawMessage
+	for _, req := range reqs {
+		if last, err = call(ctx, c, req); err != nil {
+			return nil, err
+		}
+	}
+	var info CompileInfo
+	b, _ := json.Marshal(last)
+	if err := json.Unmarshal(b, &info); err != nil {
+		return nil, fmt.Errorf("unexpected compile reply: %w", err)
+	}
+	if !info.Compiled {
+		return nil, errors.New("the pod did not finish compiling: the last chunk did not complete the source")
+	}
+	return &info, nil
+}
+
+// RunOptions is one run.
+type RunOptions struct {
+	Args     map[string]any // the sequence's parameters
+	Wiring   map[string]any // name to LA channel; nil: the pod uses its stored default profile
+	TimeoutS float64        // the pod stops the run after this long (0: the pod's default, 60 s)
+	Async    bool           // start, then poll; needs a Commander that keeps one connection
+	Poll     time.Duration  // status poll interval of an async run (default 100 ms)
+	// Interrupt delivers Ctrl-C: the run is aborted (the pod runs finally) and its result read.
+	// A second delivery stops waiting for it.
+	Interrupt <-chan struct{}
+}
+
+// Outcome is a finished run.
+type Outcome struct {
+	Result      *Result
+	Raw         json.RawMessage // the result JSON as the pod sent it
+	Interrupted bool            // the run was aborted by Interrupt
+}
+
+const (
+	// abortWait is how long to wait for a run to wind down after an abort.
+	abortWait = 30 * time.Second
+	// slack is added to the run's own timeout for the round trips around it.
+	slack          = 15 * time.Second
+	defaultTimeout = 60 * time.Second
+)
+
+type runner struct {
+	c Commander
+	o RunOptions
+}
+
+// Run runs the compiled program on the pod and returns its result.
+func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
+	if o.Poll <= 0 {
+		o.Poll = 100 * time.Millisecond
+	}
+	r := &runner{c: c, o: o}
+	req := map[string]any{"op": "run"}
+	if len(o.Args) > 0 {
+		req["args"] = o.Args
+	}
+	if len(o.Wiring) > 0 {
+		req["wiring"] = o.Wiring
+	}
+	if o.TimeoutS > 0 {
+		req["timeout_s"] = o.TimeoutS
+	}
+	limit := defaultTimeout
+	if o.TimeoutS > 0 {
+		limit = time.Duration(o.TimeoutS * float64(time.Second))
+	}
+	limit += slack
+	if o.Async {
+		req["async"] = true
+		return r.async(ctx, req, limit)
+	}
+	return r.sync(ctx, req, limit)
+}
+
+type runReply struct {
+	RunID  uint64 `json:"run_id"`
+	Status string `json:"status"`
+	Total  int    `json:"total"`
+	Offset int    `json:"offset"`
+	Data   string `json:"data"`
+}
+
+func decode(m map[string]json.RawMessage, into any) error {
+	b, _ := json.Marshal(m)
+	return json.Unmarshal(b, into)
+}
+
+func (r *runner) sync(ctx context.Context, req map[string]any, limit time.Duration) (*Outcome, error) {
+	cctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	type res struct {
+		m   map[string]json.RawMessage
+		err error
+	}
+	done := make(chan res, 1)
+	go func() { m, err := call(cctx, r.c, req); done <- res{m, err} }()
+	select {
+	case d := <-done:
+		if d.err != nil {
+			return nil, d.err
+		}
+		var rep runReply
+		if err := decode(d.m, &rep); err != nil {
+			return nil, fmt.Errorf("unexpected run reply: %w", err)
+		}
+		return r.collect(ctx, rep.RunID, &rep, false)
+	case <-r.o.Interrupt:
+		// Dropping the command's connection tells the pod's connection loop to abort; the abort
+		// command is for the transports that keep running (embeddedci.com).
+		cancel()
+		<-done
+		return r.abortAndCollect(0)
+	}
+}
+
+func (r *runner) async(ctx context.Context, req map[string]any, limit time.Duration) (*Outcome, error) {
+	m, err := call(ctx, r.c, req)
+	if err != nil {
+		return nil, err
+	}
+	var rep struct {
+		Started bool   `json:"started"`
+		RunID   uint64 `json:"run_id"`
+	}
+	if err := decode(m, &rep); err != nil || !rep.Started {
+		return nil, fmt.Errorf("the pod did not start the run: %v", m)
+	}
+	deadline := time.Now().Add(limit)
+	for {
+		select {
+		case <-r.o.Interrupt:
+			return r.abortAndCollect(rep.RunID)
+		case <-time.After(r.o.Poll):
+		}
+		st, err := r.status(ctx, rep.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if st.Done {
+			return r.collect(ctx, rep.RunID, nil, false)
+		}
+		if time.Now().After(deadline) {
+			_, _ = call(ctx, r.c, map[string]any{"op": "abort", "run_id": rep.RunID})
+			return nil, fmt.Errorf("run %d is still going %s after its timeout; it was told to abort: read it with the result command", rep.RunID, slack)
+		}
+	}
+}
+
+type statusReply struct {
+	Running bool   `json:"running"`
+	Done    bool   `json:"done"`
+	RunID   uint64 `json:"run_id"`
+	Status  string `json:"status"`
+}
+
+func (r *runner) status(ctx context.Context, runID uint64) (*statusReply, error) {
+	req := map[string]any{"op": "status"}
+	if runID != 0 {
+		req["run_id"] = runID
+	}
+	m, err := call(ctx, r.c, req)
+	if err != nil {
+		return nil, err
+	}
+	var st statusReply
+	if err := decode(m, &st); err != nil {
+		return nil, fmt.Errorf("unexpected status reply: %w", err)
+	}
+	return &st, nil
+}
+
+// abortAndCollect aborts the run (runID 0: the latest) and waits for it to wind down, then reads
+// its result.
+func (r *runner) abortAndCollect(runID uint64) (*Outcome, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.o.Interrupt: // a second Ctrl-C
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	for {
+		abort := map[string]any{"op": "abort"}
+		if runID != 0 {
+			abort["run_id"] = runID
+		}
+		_, _ = call(ctx, r.c, abort)
+		st, err := r.status(ctx, runID)
+		if err == nil && st.Done {
+			if runID == 0 {
+				runID = st.RunID
+			}
+			out, err := r.collect(ctx, runID, nil, true)
+			return out, err
+		}
+		if err == nil && runID == 0 && st.RunID != 0 {
+			runID = st.RunID
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the pod did not finish the aborted run within %s: it may still be running its finally block (benchpod status shows the pod)", abortWait)
+		case <-time.After(r.o.Poll):
+		}
+	}
+}
+
+// collect reads the whole result JSON: first is the first slice a sync run returned, else it is
+// fetched from offset 0.
+func (r *runner) collect(ctx context.Context, runID uint64, first *runReply, interrupted bool) (*Outcome, error) {
+	var buf []byte
+	total := -1
+	if first != nil {
+		if first.Offset != 0 {
+			return nil, fmt.Errorf("the first result slice starts at byte %d, not 0", first.Offset)
+		}
+		buf, total = []byte(first.Data), first.Total
+	}
+	for total < 0 || len(buf) < total {
+		m, err := call(ctx, r.c, map[string]any{"op": "result", "run_id": runID, "offset": len(buf)})
+		if err != nil {
+			return nil, fmt.Errorf("reading the result of run %d: %w", runID, err)
+		}
+		var s runReply
+		if err := decode(m, &s); err != nil {
+			return nil, fmt.Errorf("unexpected result reply: %w", err)
+		}
+		if s.Offset != len(buf) {
+			return nil, fmt.Errorf("result slice at byte %d, wanted %d", s.Offset, len(buf))
+		}
+		if s.Data == "" && s.Total > len(buf) {
+			return nil, fmt.Errorf("the pod sent an empty slice at byte %d of %d", len(buf), s.Total)
+		}
+		buf = append(buf, s.Data...)
+		total = s.Total
+	}
+	if len(buf) != total {
+		return nil, fmt.Errorf("the result is %d bytes, the pod said %d", len(buf), total)
+	}
+	res, err := ParseResult(buf)
+	if err != nil {
+		return nil, err
+	}
+	return &Outcome{Result: res, Raw: buf, Interrupted: interrupted}, nil
+}
+
+// Location is where in the source a pod refusal points.
+type Location struct {
+	Code    string
+	Line    int // file line; 0 when the refusal names none
+	Col     int
+	Step    int // -1 when none
+	Message string
+	Fix     string
+}
+
+// IsCompileError says the code is one the compiler or the run's preparation gives for the source
+// itself (BP0097 to BP0104): a mistake in the sequence, not a pod or run state.
+func (l Location) IsCompileError() bool {
+	n, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(l.Code), "BP"))
+	return err == nil && n >= 97 && n <= 104
+}
+
+func argInt(args map[string]any, key string) (int, bool) {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		return int(n), err == nil
+	case int:
+		return v, true
+	case string:
+		n, err := strconv.Atoi(v)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+// Locate reads a pod refusal for its source position, message and fix. ok is false for an error
+// that is not a refusal, or a refusal that names no line and is not a source error.
+func Locate(err error) (Location, bool) {
+	pe, ok := tcpclient.AsPodError(err)
+	if !ok {
+		return Location{}, false
+	}
+	l := Location{Code: strings.ToUpper(pe.Code), Step: -1}
+	l.Line, _ = argInt(pe.Args, "line")
+	l.Col, _ = argInt(pe.Args, "col")
+	if s, ok := argInt(pe.Args, "step"); ok {
+		l.Step = s
+	}
+	for _, k := range []string{"message", "detail"} {
+		if s, _ := pe.Args[k].(string); strings.TrimSpace(s) != "" {
+			l.Message = strings.TrimSpace(s)
+			break
+		}
+	}
+	if l.Message == "" {
+		l.Message = strings.TrimSpace(pe.Reason)
+	}
+	if s, _ := pe.Args["fix"].(string); strings.TrimSpace(s) != "" {
+		l.Fix = strings.TrimSpace(s)
+	} else if e, ok := errcatalog.Lookup(pe.Code); ok {
+		l.Fix = strings.TrimSpace(errcatalog.Fill(e.Fix["cli"], pe.Args))
+	}
+	if l.Line == 0 && !l.IsCompileError() {
+		return Location{}, false
+	}
+	return l, true
+}
+
+// Format is the error as "file:LINE:COL: message" and the fix on the next line.
+func (l Location) Format(file string) string {
+	var b strings.Builder
+	b.WriteString(file)
+	if l.Line > 0 {
+		fmt.Fprintf(&b, ":%d", l.Line)
+		if l.Col > 0 {
+			fmt.Fprintf(&b, ":%d", l.Col)
+		}
+	}
+	fmt.Fprintf(&b, ": %s (%s)", l.Message, l.Code)
+	if l.Fix != "" {
+		fmt.Fprintf(&b, "\n  fix: %s", l.Fix)
+	}
+	return b.String()
+}
