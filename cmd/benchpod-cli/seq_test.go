@@ -578,3 +578,100 @@ func TestSeqRunTarget(t *testing.T) {
 		t.Fatal("two targets")
 	}
 }
+
+const seqHardResult = `{"ok":true,"run_id":9,"status":"done","value":null,"steps":[` +
+	`{"i":0,"line":5,"cmd":"gpio","sec":"body","planned_us":0,"issued_us":0,"end_us":4,"late_us":0,"ok":true,"level":"hard","resource":"fpga","effect_us":0.03,"masked_ns":0,"late_ns":30,"fpga_ts":720},` +
+	`{"i":1,"line":6,"cmd":"gpio","sec":"body","planned_us":100,"issued_us":100,"end_us":104,"late_us":0,"ok":true,"level":"hard","resource":"fpga","effect_us":100.0,"masked_ns":0,"late_ns":-40,"fpga_ts":3120}],` +
+	`"faults":[],"checks":[],"timing":{"bounded_steps":0,"hard_steps":2,"max_late_us":0.04,"max_late_step":1,"max_masked_ns":0,` +
+	`"fpga":{"clk_hz":24000000,"t0_ts":720,"ppm":39.2,"arm_ns":9000,"status_ns":15000,"slack_ns":3000,"prep_ns":2000,"check_ns":500,"gap_ns":8000}}}`
+
+func TestSeqRunShowsHardStepsAndTheFPGASummary(t *testing.T) {
+	useSeqFake(t, &seqFake{result: seqHardResult})
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"hard", "30 ns", "-40 ns", "hard: 2 steps, worst late 40 ns, 39.2 ppm", "done: 2 steps, 0 faults"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "bounded:") {
+		t.Errorf("no bounded steps ran:\n%s", text)
+	}
+}
+
+const seqBrokenResult = `{"ok":true,"run_id":10,"status":"done","value":null,"steps":[` +
+	`{"i":0,"line":5,"cmd":"gpio","sec":"body","planned_us":0,"issued_us":0,"end_us":4,"late_us":0,"ok":true,"level":"hard","resource":"fpga","effect_us":0.12,"masked_ns":0,"late_ns":120,"fpga_ts":720,"guarantee_broken":true},` +
+	`{"i":1,"line":6,"cmd":"gpio","sec":"body","planned_us":100,"issued_us":103,"end_us":107,"late_us":3,"ok":true,"level":"hard","resource":"fpga","effect_us":103.2,"masked_ns":9000,"late_ns":3200,"ran_bounded":true,"guarantee_broken":true}],` +
+	`"faults":[{"cat":"timing","step":0,"line":5,"code":"","message":"hard step 0 landed 120 ns off its plan (the FPGA timestamp); the guarantee is 84 ns","guarantee_broken":true},` +
+	`{"cat":"timing","step":1,"line":6,"code":"","message":"hard step 1 was not applied by the strobe; it ran bounded, 3.2 us late","guarantee_broken":true}],"checks":[],` +
+	`"timing":{"bounded_steps":0,"hard_steps":2,"max_late_us":3.2,"max_late_step":1,"max_masked_ns":9000,"fpga":null}}`
+
+func TestSeqRunFailsOnABrokenHardGuarantee(t *testing.T) {
+	useSeqFake(t, &seqFake{result: seqBrokenResult})
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil)
+	if exitCode(err) != exitError {
+		t.Fatalf("exit %d: %v\n%s", exitCode(err), err, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"fault: ", "[timing, step 0]", "guarantee broken", "ran bounded",
+		"failed: 2 steps, 2 faults", "verdict: error (timing: hard step 0 landed 120 ns off its plan",
+		"hard: 2 steps, worst late 120 ns, FPGA clock not synced"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	// a late bounded step (no guarantee_broken) stays a warning
+	r, perr := seq.ParseResult([]byte(seqTimingResult))
+	if perr != nil || !r.Passed() {
+		t.Error("a late bounded step must not fail the run")
+	}
+}
+
+func TestSeqJSONKeepsTheHardFields(t *testing.T) {
+	useSeqFake(t, &seqFake{result: seqHardResult})
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"fpga_ts":720`, `"hard_steps":2`, `"fpga":{"clk_hz":24000000`, `"level":"hard"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in\n%s", want, out.String())
+		}
+	}
+}
+
+func TestSeqRequireHardIsSentAndNeedsTheFeature(t *testing.T) {
+	f := &seqFake{result: seqHardResult, status: `{"features_rev":33}`}
+	useSeqFake(t, f)
+	p := writeSeqFile(t, seqPulseFile)
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{require: "hard"}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var run map[string]any
+	for _, r := range f.reqs {
+		if r["op"] == "run" {
+			run = r
+		}
+	}
+	if run["require"] != "hard" {
+		t.Fatalf("%v", run)
+	}
+	old := &seqFake{result: seqHardResult, status: `{"features_rev":32}`}
+	useSeqFake(t, old)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{require: "hard"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	if exitCode(err) != exitUpdatePod || !strings.Contains(err.Error(), "sequence_hard") {
+		t.Fatalf("exit %d: %v", exitCode(err), err)
+	}
+	for _, r := range old.reqs {
+		if r["op"] == "run" {
+			t.Fatalf("the run was sent: %v", r)
+		}
+	}
+}

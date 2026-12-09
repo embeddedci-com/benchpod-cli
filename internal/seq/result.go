@@ -18,7 +18,7 @@ type Result struct {
 	Steps  []Step          `json:"steps"`
 	Faults []Fault         `json:"faults"`
 	Checks []Check         `json:"checks"`
-	// Timing summarizes the bounded steps; TriggerOut is the trigger_out option's pulse; MarkSteps the
+	// Timing summarizes the bounded and hard steps; TriggerOut is the trigger_out option's pulse; MarkSteps the
 	// mark_steps pin. nil when the pod reports none (firmware without timing levels).
 	Timing     *Timing     `json:"timing"`
 	TriggerOut *TriggerOut `json:"trigger_out"`
@@ -29,13 +29,32 @@ type Result struct {
 	Capture *CaptureInfo `json:"capture"`
 }
 
-// Timing is the run's summary of its bounded steps.
+// Timing is the run's summary of its bounded and hard steps.
 type Timing struct {
-	BoundedSteps int     `json:"bounded_steps"`
-	MaxLateUS    float64 `json:"max_late_us"`
-	MaxLateStep  int     `json:"max_late_step"`
-	MaxMaskedNS  int64   `json:"max_masked_ns"`
-	MaxPostNS    int64   `json:"max_post_ns"`
+	BoundedSteps int `json:"bounded_steps"`
+	// HardSteps counts the steps that ran hard (BoundedSteps counts the bounded ones only); FPGA is the
+	// FPGA clock summary of a run with hard steps, nil when the pod could not sync it (the hard steps
+	// then ran bounded) or reports none.
+	HardSteps   int         `json:"hard_steps"`
+	FPGA        *FPGATiming `json:"fpga"`
+	MaxLateUS   float64     `json:"max_late_us"`
+	MaxLateStep int         `json:"max_late_step"`
+	MaxMaskedNS int64       `json:"max_masked_ns"`
+	MaxPostNS   int64       `json:"max_post_ns"`
+}
+
+// FPGATiming is timing.fpga: the FPGA's clock (24 MHz) against the sequence clock in ppm, where t0 falls
+// on its counter, and the executor's own times over the hard steps in nanoseconds.
+type FPGATiming struct {
+	ClkHz    int64   `json:"clk_hz"`
+	T0TS     int64   `json:"t0_ts"`
+	PPM      float64 `json:"ppm"`
+	ArmNS    *int64  `json:"arm_ns"`
+	StatusNS *int64  `json:"status_ns"`
+	SlackNS  *int64  `json:"slack_ns"`
+	PrepNS   *int64  `json:"prep_ns"`
+	CheckNS  *int64  `json:"check_ns"`
+	GapNS    *int64  `json:"gap_ns"`
 }
 
 // TriggerOut is the pulse of the trigger_out run option: times in microseconds since t0 (negative:
@@ -63,9 +82,10 @@ type Step struct {
 	OK        *bool           `json:"ok"`
 	Ran       *bool           `json:"ran"`
 	Data      json.RawMessage `json:"data"`
-	// Timing level fields (firmware with sequence_timing): bounded or best_effort for a body step,
-	// the pod resource, and for a bounded step the time the change reached the pin (EffectUS), how
-	// long interrupts were off (MaskedNS) and how late its write started (LateNS).
+	// Timing level fields (firmware with sequence_timing): hard, bounded or best_effort for a body step,
+	// the pod resource, and for a bounded or hard step the time the change reached the pin (EffectUS),
+	// how long interrupts were off (MaskedNS, 0 for a hard step) and how late its write started
+	// (LateNS; for a hard step, the edge against the plan on the FPGA's timestamp).
 	Level        string `json:"level"`
 	Resource     string `json:"resource"`
 	MaskedNS     *int64 `json:"masked_ns"`
@@ -74,6 +94,12 @@ type Step struct {
 	Trigger      bool   `json:"trigger"`
 	Chained      bool   `json:"chained"`
 	Unsplit      bool   `json:"unsplit"`
+	// Hard steps (firmware with sequence_hard): the effect on the FPGA counter in 24 MHz clocks (the
+	// scale of timing.fpga.t0_ts), an arm that failed so the step ran bounded and late, and a missed
+	// guarantee (off its plan by more than one FPGA clock, deferred, not applied as armed).
+	FPGATS          *int64 `json:"fpga_ts"`
+	RanBounded      bool   `json:"ran_bounded"`
+	GuaranteeBroken bool   `json:"guarantee_broken"`
 
 	// Set by Measure from the capture (microseconds since t0): when the effect was seen, its
 	// difference from the plan, and a pulse's width.
@@ -83,7 +109,8 @@ type Step struct {
 }
 
 // timingCat is the fault category of a bounded step that started later than its bound: a
-// warning, the step ran and the run's status does not change.
+// warning, the step ran and the run's status does not change. With GuaranteeBroken (a hard step
+// that missed its guarantee) it fails the run.
 const timingCat = "timing"
 
 // Fault is why a run failed.
@@ -93,6 +120,9 @@ type Fault struct {
 	Line    int    `json:"line"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// GuaranteeBroken: a hard step landed off its plan by more than one FPGA clock, was deferred,
+	// collided, replaced, not applied as armed, or ran bounded. It fails the run.
+	GuaranteeBroken bool `json:"guarantee_broken"`
 }
 
 // Check is one check() of the sequence.
@@ -112,10 +142,12 @@ func ParseResult(raw []byte) (*Result, error) {
 }
 
 // failing says a fault fails the run under the default policy: timing, capture and unsplit faults
-// are warnings (the step ran).
+// are warnings (the step ran), except a timing fault of a hard step that broke its guarantee.
 func failing(f Fault) bool {
 	switch f.Cat {
-	case "timing", "capture", "unsplit":
+	case "timing":
+		return f.GuaranteeBroken
+	case "capture", "unsplit":
 		return false
 	}
 	return true
@@ -126,6 +158,8 @@ func benchOwned(f Fault) bool {
 	switch f.Cat {
 	case "step_error", "connection", "start_timeout":
 		return true
+	case timingCat:
+		return true // only a broken hard guarantee gets here (failing); a late bounded step is a warning
 	}
 	return false
 }
@@ -218,6 +252,9 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			planned, issued, late := us(s.PlannedUS), us(s.IssuedUS), us(s.LateUS)
 			if s.LateNS != nil && s.LateUS != nil {
 				late = fmt.Sprintf("%.1f us", float64(*s.LateNS)/1000)
+				if s.Level == "hard" && !s.RanBounded {
+					late = fmt.Sprintf("%d ns", *s.LateNS) // a hard step is judged in tens of ns
+				}
 			}
 			var notes []string
 			switch {
@@ -225,6 +262,12 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 				issued, late = "not run", "-"
 			case s.OK != nil && !*s.OK:
 				notes = append(notes, "failed")
+			}
+			if s.RanBounded {
+				notes = append(notes, "ran bounded")
+			}
+			if s.GuaranteeBroken {
+				notes = append(notes, "guarantee broken")
 			}
 			if s.Chained {
 				notes = append(notes, "chained")
@@ -312,6 +355,15 @@ func plural(n int, one, many string) string {
 // renderTiming prints what the pod reported about timing levels: the bounded steps' summary, the
 // trigger_out pulse and the mark_steps pin. Nothing for a pod that reports none.
 func (r *Result) renderTiming(w io.Writer) {
+	if t := r.Timing; t != nil && t.HardSteps > 0 {
+		line := fmt.Sprintf("hard: %d %s, worst late %s", t.HardSteps, plural(t.HardSteps, "step", "steps"), r.worstHardLate())
+		if f := t.FPGA; f != nil {
+			line += fmt.Sprintf(", %.1f ppm", f.PPM)
+		} else {
+			line += ", FPGA clock not synced (the steps ran bounded)"
+		}
+		fmt.Fprintln(w, line)
+	}
 	if t := r.Timing; t != nil && t.BoundedSteps > 0 {
 		fmt.Fprintf(w, "bounded: %d %s, worst late %.1f us (step %d), interrupts off up to %.1f us\n",
 			t.BoundedSteps, plural(t.BoundedSteps, "step", "steps"), t.MaxLateUS, t.MaxLateStep, float64(t.MaxMaskedNS)/1000)
@@ -332,6 +384,28 @@ func (r *Result) renderTiming(w io.Writer) {
 	if m := r.MarkSteps; m != nil {
 		fmt.Fprintf(w, "mark_steps: LA%d toggled with every body step\n", m.LA)
 	}
+}
+
+// worstHardLate is the largest absolute lateness of the hard steps that ran hard, in ns ("-" when none).
+func (r *Result) worstHardLate() string {
+	var worst int64
+	found := false
+	for _, s := range r.Steps {
+		if s.Level != "hard" || s.RanBounded || s.LateNS == nil {
+			continue
+		}
+		v := *s.LateNS
+		if v < 0 {
+			v = -v
+		}
+		if !found || v > worst {
+			worst, found = v, true
+		}
+	}
+	if !found {
+		return "-"
+	}
+	return fmt.Sprintf("%d ns", worst)
 }
 
 // usF is a time in microseconds as "1000.30 us" (or ms), signed for an error; "-" when None.
