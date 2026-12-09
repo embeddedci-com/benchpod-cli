@@ -162,8 +162,11 @@ func TestTargetNames(t *testing.T) {
 	if n, ok := TargetByName("xip_prog"); !ok || TargetXIPProg != 10 || n != TargetXIPProg || TargetName(10) != "xip_prog" {
 		t.Errorf("xip_prog: TargetByName = %d, %v; TargetName(10) = %q", n, ok, TargetName(10))
 	}
-	if TargetName(11) != "" {
-		t.Error("target 11 has a name")
+	if n, ok := TargetByName("xip_seq"); !ok || TargetXIPSeq != 11 || n != TargetXIPSeq || TargetName(11) != "xip_seq" {
+		t.Errorf("xip_seq: TargetByName = %d, %v; TargetName(11) = %q", n, ok, TargetName(11))
+	}
+	if TargetName(12) != "" {
+		t.Error("target 12 has a name")
 	}
 	if _, ok := TargetByName(""); ok {
 		t.Error("the unused target numbers have names")

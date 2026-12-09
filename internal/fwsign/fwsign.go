@@ -81,11 +81,12 @@ const (
 	// 8 is a Wi-Fi bridge's identity certificate, never an update.
 	TargetXIP     uint8 = 9  // code the pod runs from its W25Q (blob-xip.bin, firmware 4.0.2+)
 	TargetXIPProg uint8 = 10 // the chip-programming protocols (blob-xip_prog.bin, prog_flash)
+	TargetXIPSeq  uint8 = 11 // the sequence compiler (blob-xip_seq.bin, the sequence command)
 )
 
-var targetNames = []string{"firmware", "gw0", "gw1", "esp", "", "", "bridge", "gw2", "", "xip", "xip_prog"}
+var targetNames = []string{"firmware", "gw0", "gw1", "esp", "", "", "bridge", "gw2", "", "xip", "xip_prog", "xip_seq"}
 
-// TargetByName maps "firmware", "gw0", "gw1", "esp", "bridge", "gw2", "xip", "xip_prog" to its number.
+// TargetByName maps "firmware", "gw0", "gw1", "esp", "bridge", "gw2", "xip", "xip_prog", "xip_seq" to its number.
 func TargetByName(name string) (uint8, bool) {
 	for i, n := range targetNames {
 		if n != "" && n == name {
