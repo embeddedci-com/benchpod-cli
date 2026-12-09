@@ -430,3 +430,151 @@ func TestSeqScheduleConflictAndLevelRefusalAreSourceErrorsAtTheLine(t *testing.T
 		}
 	}
 }
+
+// seqCapFake is a seqFake that also answers capture_read.
+type seqCapFake struct {
+	*seqFake
+	lines []json.RawMessage
+}
+
+func (f *seqCapFake) Chunks(_ context.Context, req map[string]any) ([]json.RawMessage, error) {
+	f.reqs = append(f.reqs, req)
+	return f.lines, nil
+}
+
+func capResult() string {
+	// the steps sit on the file's lines 6 (high) and 9 (low)
+	r := strings.Replace(seqResult, `"line":5`, `"line":6`, 1)
+	r = strings.Replace(r, `"line":8`, `"line":9`, 1)
+	r = strings.Replace(r, `"planned_us":0,"issued_us":3,"end_us":40,"late_us":3,"ok":true`,
+		`"planned_us":0,"issued_us":3,"end_us":40,"late_us":3,"effect_us":0.2,"ok":true`, 1)
+	r = strings.Replace(r, `"planned_us":1000,"issued_us":1004,"end_us":1040,"late_us":4,"ok":true`,
+		`"planned_us":1000,"issued_us":1004,"end_us":1040,"late_us":4,"effect_us":1000.2,"ok":true`, 1)
+	return strings.Replace(r, `"checks":[]}`, `"checks":[],"capture":{"la":[6],"la_rate_hz":1000000,"la_samples":2000,"la_t0_sample":100,"t0_uncertainty_ns":100,"truncated":false,"error":null}}`, 1)
+}
+
+func useSeqCapFake(t *testing.T, f *seqCapFake) {
+	t.Helper()
+	saved, savedW := seqOpen, loadPodWiring
+	t.Cleanup(func() { seqOpen, loadPodWiring = saved, savedW })
+	seqOpen = func(*globalFlags, string, bool) (seq.Commander, string, func(), error) {
+		return f, "benchpod-30a9f1", func() {}, nil
+	}
+	loadPodWiring = func(*globalFlags, io.Writer) *podWiring {
+		w := &podWiring{}
+		w.Signals = append(w.Signals, struct {
+			Name string `json:"name"`
+			LA   int    `json:"la"`
+		}{"READY", 6})
+		return w
+	}
+}
+
+func TestSeqRunCaptureMeasuresSteps(t *testing.T) {
+	f := &seqCapFake{seqFake: &seqFake{result: capResult()}, lines: []json.RawMessage{
+		json.RawMessage(`{"status":"ok","la_sample_rate_hz":1000000,"la":true,"la_edges":[[0,0],[101,32],[1101,0]],"la_upto":2000,"more":false}`),
+	}}
+	useSeqCapFake(t, f)
+	p := writeSeqFile(t, seqPulseFile)
+	save := filepath.Join(t.TempDir(), "run.vcd")
+	var out, warn bytes.Buffer
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{capture: true, save: save}, &out, &warn, nil)
+	if err != nil {
+		t.Fatalf("%v\n%s%s", err, out.String(), warn.String())
+	}
+	var run map[string]any
+	for _, r := range f.reqs {
+		if r["op"] == "run" {
+			run = r
+		}
+	}
+	cap, _ := json.Marshal(run["capture"])
+	if string(cap) != `{"la":["LA6"]}` {
+		t.Fatalf("capture option %s", cap)
+	}
+	for _, want := range []string{"LEVEL", "MEASURED", "ERROR", "+0.50 us", "1000.50 us", "capture: 2000 LA samples at 1 MS/s", "verdict: passed"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in\n%s", want, out.String())
+		}
+	}
+	vcd, err := os.ReadFile(save)
+	if err != nil || !strings.Contains(string(vcd), "$var wire 1 ! LA6 $end") {
+		t.Fatalf("vcd %v %s", err, vcd)
+	}
+}
+
+func TestSeqRunCaptureJSONHasMeasured(t *testing.T) {
+	f := &seqCapFake{seqFake: &seqFake{result: capResult()}, lines: []json.RawMessage{
+		json.RawMessage(`{"status":"ok","la_sample_rate_hz":1000000,"la":true,"la_edges":[[0,0],[101,32],[1101,0]],"la_upto":2000,"more":false}`),
+	}}
+	useSeqCapFake(t, f)
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{capture: true, jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Verdict string `json:"verdict"`
+		Steps   []struct {
+			M *float64 `json:"measured_us"`
+			E *float64 `json:"error_us"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Verdict != "passed" || doc.Steps[0].M == nil || *doc.Steps[0].E != 0.5 {
+		t.Fatalf("%s", out.String())
+	}
+}
+
+func TestSeqRunCaptureNeedsFirmware(t *testing.T) {
+	// a pod without sequence_capture ignores the option: no capture in the result
+	useSeqCapFake(t, &seqCapFake{seqFake: &seqFake{result: seqResult}})
+	p := writeSeqFile(t, seqPulseFile)
+	var out, warn bytes.Buffer
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{capture: true}, &out, &warn, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warn.String(), "sequence_capture") || strings.Contains(out.String(), "MEASURED") {
+		t.Fatalf("%s | %s", warn.String(), out.String())
+	}
+}
+
+func TestSeqCaptureOptions(t *testing.T) {
+	useSeqCapFake(t, &seqCapFake{seqFake: &seqFake{}})
+	_, src, err := seqSource(writeSeqFile(t, seqPulseFile) + "::pulse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureLA: "1,ready", captureADC: "cal1", captureRate: 6e6}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(o.JSON())
+	if string(b) != `{"adc":{"source":"cal1"},"la":["LA1","LA6"],"rate_hz":6000000}` {
+		t.Fatal(string(b))
+	}
+	if _, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureADC: "bogus"}, io.Discard); err == nil {
+		t.Fatal("bad adc source accepted")
+	}
+	if _, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureLA: "99"}, io.Discard); err == nil {
+		t.Fatal("bad channel accepted")
+	}
+	// ADC only: no LA channels
+	o, _, _ = seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureADC: "ext"}, io.Discard)
+	if len(o.LA) != 0 {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestSeqRunTarget(t *testing.T) {
+	f := &seqRunFlags{captureLA: "*"}
+	tgt, err := seqRunTarget(f, []string{"1,2", "a.py::fn"})
+	if err != nil || tgt != "a.py::fn" || f.captureLA != "1,2" || !f.capture {
+		t.Fatalf("%v %v %+v", tgt, err, f)
+	}
+	if _, err := seqRunTarget(&seqRunFlags{}, []string{"a.py::fn", "b.py::fn"}); err == nil {
+		t.Fatal("two targets")
+	}
+}

@@ -173,6 +173,7 @@ var codeKinds = map[string]RefusalKind{
 	"BP0109": Refused,        // seq_result_gone
 	"BP0110": Refused,        // seq_schedule_conflict
 	"BP0111": Refused,        // seq_level_not_met
+	"BP0112": Refused,        // seq_capture_unavailable
 }
 
 // CodeKind is the kind of a refusal code; ok is false for a code the table does not have.
