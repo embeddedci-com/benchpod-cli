@@ -82,8 +82,10 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			"the pod lets the run take (default 60 s, up to 600 s). The wiring profile is the pod's default,\n" +
 			"or the one --wiring-profile names: its pin names can be used in the sequence.\n\n" +
 			"Ctrl-C aborts the run: the pod stops the body, runs the finally block and the result is\n" +
-			"printed. --async starts the run and polls it over one connection instead of waiting for the\n" +
-			"answer.\n\n" +
+			"printed. A run without --async is stopped by closing the connection, which only firmware with\n" +
+			"link-loss handling acts on; older firmware runs the body to its end first (the CLI says so).\n" +
+			"--async starts the run and polls it over one connection instead of waiting for the answer, and\n" +
+			"an abort always reaches it: use it for long bodies.\n\n" +
 			"Each body step runs at a timing level, shown in the LEVEL column: hard (a timer edge applies\n" +
 			"FPGA frames armed before the deadline, within one FPGA clock, 41.7 ns; gpio steps about 41 us or\n" +
 			"more apart, gateware 70 and later), bounded (only an FPGA write\n" +
@@ -308,6 +310,16 @@ func runSeqCheck(g *globalFlags, target string, jsonOut bool, out io.Writer) err
 		return err
 	}
 	defer closeConn()
+	if strings.Contains(src.Text, "wait_for") {
+		if err := requireSeqWait(c, g.effectiveTimeout(seqCompileTimeout), "bp.wait_for"); err != nil {
+			return err
+		}
+	}
+	if what := usesFlow(src.Text); what != "" {
+		if err := requireSeqFlow(c, g.effectiveTimeout(seqCompileTimeout), what); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(seqCompileTimeout))
 	defer cancel()
 	info, err := seq.Compile(ctx, c, src, true)
@@ -496,6 +508,9 @@ func requireSeqTiming(c seq.Commander, limit time.Duration, require string) erro
 	return nil
 }
 
+// seqMaxRunTimeout is the longest body the pod runs (timeout_s up to 600; a larger value is ignored and 60 s is used).
+const seqMaxRunTimeout = 600 * time.Second
+
 func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer, interrupt <-chan struct{}) error {
 	file, src, err := seqSource(target)
 	if err != nil {
@@ -525,21 +540,20 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		return err
 	}
 	defer closeConn()
-	cctx, cancel := context.WithTimeout(context.Background(), seqCompileTimeout)
-	_, err = seq.Compile(cctx, c, src, false)
-	cancel()
-	if err != nil {
-		return seqErr("seq run", file, err)
-	}
 	opts := seq.RunOptions{Args: args, Wiring: wiring, Async: f.async, Interrupt: interrupt,
 		Require: f.require, TriggerOut: f.triggerOut, MarkSteps: f.markSteps, AllowOverlap: f.allowOverlap, Capture: capOpt}
 	if f.startOn != "" {
 		opts.StartOn, _ = seq.ParseStartOn(f.startOn) // checked in normalized
 		opts.StartTimeoutMS = int(f.startTimeout / time.Millisecond)
 	}
+	if g.timeout > seqMaxRunTimeout {
+		return usageErrorf("--timeout %s is over the longest run the pod takes, %s (it would silently use 60 s)", g.timeout, seqMaxRunTimeout)
+	}
 	if g.timeout > 0 {
 		opts.TimeoutS = g.timeout.Seconds()
 	}
+	// Refuse what the pod's firmware cannot do before anything is sent: a pod without the feature would answer
+	// the compile with its own BP0099 (exit 2) instead of "update the pod" (exit 7).
 	if opts.HasWait() || strings.Contains(src.Text, "wait_for") {
 		what := "bp.wait_for"
 		if opts.HasWait() {
@@ -559,9 +573,18 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 			return err
 		}
 	}
+	cctx, cancel := context.WithTimeout(context.Background(), seqCompileTimeout)
+	_, err = seq.Compile(cctx, c, src, false)
+	cancel()
+	if err != nil {
+		return seqErr("seq run", file, err)
+	}
 	res, err := seq.Run(context.Background(), c, opts)
 	if err != nil {
 		return seqErr("seq run", file, err)
+	}
+	if res.RanToEnd {
+		fmt.Fprintln(warn, "Note: Ctrl-C did not stop the run: this pod firmware cannot stop a synchronous run, so it ran to its end (finally included). Use --async to be able to stop a run.")
 	}
 	if capOpt != nil {
 		seqReadCapture(c, res.Result, pins, capOpt, f, warn)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/seq"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
@@ -673,5 +674,18 @@ func TestSeqRequireHardIsSentAndNeedsTheFeature(t *testing.T) {
 		if r["op"] == "run" {
 			t.Fatalf("the run was sent: %v", r)
 		}
+	}
+}
+
+func TestSeqTimeoutOverTheLongestRunIsRefused(t *testing.T) {
+	f := &seqFake{result: seqFlowResult}
+	useSeqFake(t, f)
+	p := writeSeqFile(t, "def f(bp):\n    bp.gpio(1).high()\n")
+	err := runSeqRun(&globalFlags{timeout: 601 * time.Second}, p+"::f", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "600s") && !strings.Contains(err.Error(), "10m0s") {
+		t.Fatalf("exit %d: %v", exitCode(err), err)
+	}
+	if len(f.reqs) != 0 {
+		t.Fatalf("something was sent: %v", f.reqs)
 	}
 }

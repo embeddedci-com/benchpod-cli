@@ -26,6 +26,7 @@ type fakePod struct {
 	aborted  bool
 	sliceMax int
 	stuck    bool  // abort does not stop the run
+	survive  bool  // a blocked sync run ignores the lost connection and runs to its end (firmware without link-loss handling)
 	failWith error // returned for compile when the source holds "BAD"
 }
 
@@ -76,7 +77,7 @@ func (p *fakePod) Command(ctx context.Context, req map[string]any) (json.RawMess
 			p.mu.Unlock()
 			<-ctx.Done() // the connection drops: the pod aborts
 			p.mu.Lock()
-			p.running, p.aborted = false, true
+			p.running, p.aborted = false, !p.survive
 			p.mu.Unlock()
 			return nil, ctx.Err()
 		}
@@ -119,8 +120,27 @@ func (p *fakePod) slice(id, off int) json.RawMessage {
 		n = 600
 	}
 	end := min(off+n, len(p.result))
-	data, _ := json.Marshal(p.result[off:end])
+	data := rawJSONString(p.result[off:end])
 	return json.RawMessage(fmt.Sprintf(`{"run_id":%d,"status":"done","total":%d,"offset":%d,"data":%s}`, id, len(p.result), off, data))
+}
+
+// rawJSONString quotes s like the pod does: only quote, backslash and control characters are escaped, and
+// bytes of a character cut in two stay as they are (json.Marshal would turn them into \ufffd).
+func rawJSONString(s string) []byte {
+	b := []byte{'"'}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"' || c == '\\':
+			b = append(b, '\\', c)
+		case c == '\n':
+			b = append(b, '\\', 'n')
+		case c < 0x20:
+			b = append(b, fmt.Sprintf(`\u%04x`, c)...)
+		default:
+			b = append(b, c)
+		}
+	}
+	return append(b, '"')
 }
 
 func (p *fakePod) ops() []string {
@@ -292,6 +312,21 @@ func TestInterruptSyncDropsConnectionThenCollects(t *testing.T) {
 	}
 }
 
+// Today's firmware does not stop a sync run when its connection closes: the run goes on to its end and its
+// result says done. The CLI must not report it as aborted, and says so.
+func TestInterruptSyncOnFirmwareThatIgnoresTheLinkLoss(t *testing.T) {
+	pod := &fakePod{result: bigResult(2, "done"), blockRun: true, survive: true}
+	intr := make(chan struct{})
+	go func() { time.Sleep(20 * time.Millisecond); intr <- struct{}{} }()
+	out, err := Run(context.Background(), pod, RunOptions{Poll: 5 * time.Millisecond, Interrupt: intr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Interrupted || !out.RanToEnd || out.Result.Status != "done" {
+		t.Fatalf("Interrupted=%v RanToEnd=%v status=%s", out.Interrupted, out.RanToEnd, out.Result.Status)
+	}
+}
+
 func TestSecondInterruptGivesUp(t *testing.T) {
 	pod := &fakePod{result: bigResult(2, "done"), runsFor: 1 << 30}
 	// the pod never finishes winding down: a second Ctrl-C stops the wait
@@ -407,6 +442,26 @@ func TestRenderShowsWaitsAndT0(t *testing.T) {
 	for _, want := range []string{"t0: either edge on LA6 after waiting 50 us", "rising edge on LA2 at 295 us (poll time), waited 292 us"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %q in\n%s", want, b.String())
+		}
+	}
+}
+
+// The pod cuts the result text at a byte count, so a slice can end inside a character. The client must
+// count the pod's bytes (not the replacement characters Go's decoder makes) and join them before parsing.
+func TestResultSliceCutInsideACharacter(t *testing.T) {
+	msg := "VBAT 3.3 V \u00b1 5 % at 25 \u00b0C, \u00e9t\u00e9 \u20ac"
+	result := fmt.Sprintf(`{"ok":false,"run_id":7,"status":"failed","value":null,"steps":[],"faults":[{"cat":"expect","line":4,"message":%q}],"checks":[]}`, msg)
+	for _, size := range []int{1, 2, 3, 5, 7, 13} {
+		pod := &fakePod{result: result, sliceMax: size}
+		out, err := Run(context.Background(), pod, RunOptions{})
+		if err != nil {
+			t.Fatalf("slice %d: %v", size, err)
+		}
+		if len(out.Result.Faults) != 1 || out.Result.Faults[0].Message != msg {
+			t.Fatalf("slice %d: %+v", size, out.Result.Faults)
+		}
+		if string(out.Raw) != result {
+			t.Fatalf("slice %d: raw result differs", size)
 		}
 	}
 }

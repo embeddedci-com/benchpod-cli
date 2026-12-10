@@ -123,3 +123,42 @@ func TestParseArgs(t *testing.T) {
 		}
 	}
 }
+
+const columnZero = `@on_pod
+def blink(bp, n=2):
+    bp.gpio("LED").high()
+# TODO: tune this delay
+    sleep(1 * ms)
+    x = (1 +
+2)
+    bp.note("""first
+second at column 0
+""")
+    bp.gpio("LED").low()
+# trailing comment before the next def
+
+def after(bp):
+    pass
+`
+
+// A comment, a continuation line or a docstring line in column 0 must not end the function: the steps
+// below it would be dropped and the run would still pass.
+func TestExtractKeepsLinesBelowColumnZeroText(t *testing.T) {
+	s, err := Extract(columnZero, "blink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`bp.gpio("LED").low()`, "sleep(1 * ms)", "second at column 0", "2)"} {
+		if !strings.Contains(s.Text, want) {
+			t.Fatalf("%q is missing from:\n%s", want, s.Text)
+		}
+	}
+	if strings.Contains(s.Text, "trailing comment") || strings.Contains(s.Text, "def after") {
+		t.Fatalf("took too much:\n%s", s.Text)
+	}
+	// a column 0 comment becomes an empty line, so the pod's line numbers stay the file's
+	got := strings.Split(s.Text, "\n")
+	if got[2] != "" || !strings.HasPrefix(got[3], "    sleep") {
+		t.Fatalf("lines: %q", got)
+	}
+}

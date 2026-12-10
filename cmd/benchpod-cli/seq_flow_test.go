@@ -94,6 +94,16 @@ func TestSeqFlowAndSerialWaitsNeedTheFeature(t *testing.T) {
 	if lastRun(f) != nil {
 		t.Fatalf("the run was sent: %v", lastRun(f))
 	}
+	if sentCompile(f) {
+		t.Fatal("the source was sent to the pod: a pod without sequence_flow would answer with its own BP0099 (exit 2), not \"update the pod\" (exit 7)")
+	}
+	// seq check is refused the same way, before the dry-run compile
+	f = &seqFake{result: seqFlowResult, status: `{"features_rev":34}`}
+	useSeqFake(t, f)
+	err = runSeqCheck(&globalFlags{}, writeSeqFile(t, seqFlowFile)+"::ramp", false, &bytes.Buffer{})
+	if exitCode(err) != exitUpdatePod || !strings.Contains(err.Error(), "sequence_flow") || sentCompile(f) {
+		t.Fatalf("seq check: exit %d: %v (compile sent: %v)", exitCode(err), err, sentCompile(f))
+	}
 	for src, want := range map[string]string{
 		"    with deadline(1 * ms):\n": "deadline", "    bp.uart.wait_for(b'x', timeout=1)\n": "uart.wait_for",
 		"    bp.can.wait_for(1, timeout=1)\n": "can.wait_for", "    if x:\n": "`if`", "    pass\n": "",
@@ -125,4 +135,13 @@ func TestSeqRowsAreOrderedByPlannedTimeAndLatenessIsConsistent(t *testing.T) {
 			t.Errorf("lacks %q:\n%s", want, s)
 		}
 	}
+}
+
+func sentCompile(f *seqFake) bool {
+	for _, r := range f.reqs {
+		if r["op"] == "compile" {
+			return true
+		}
+	}
+	return false
 }
