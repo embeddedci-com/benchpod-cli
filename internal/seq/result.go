@@ -41,8 +41,10 @@ type Result struct {
 	// The safety sections (firmware with sequence_safety), each present only when the program uses it:
 	// Monitors has one entry per monitor(), SafeState says what the safe_state block did (nil when it did
 	// not run), Link the run's connection supervision and MaxDuration the outputs that had a max_duration.
-	Monitors    []Monitor     `json:"monitors"`
-	SafeState   *SafeState    `json:"safe_state"`
+	Monitors  []Monitor  `json:"monitors"`
+	SafeState *SafeState `json:"safe_state"`
+	// Tasks (firmware with sequence_tasks): one entry per `with task(...)`, in source order.
+	Tasks       []Task        `json:"tasks"`
 	Link        *Link         `json:"link"`
 	MaxDuration []MaxDuration `json:"max_duration"`
 }
@@ -264,6 +266,11 @@ type Step struct {
 	SeenLateUS   *float64 `json:"seen_late_us"`
 	EdgeFromPoll bool     `json:"edge_from_poll"`
 	AfterEdge    bool     `json:"after_edge"`
+
+	// Tasks (firmware with sequence_tasks): Task is 0 for a step of the body, else the number (1 to 3) of the
+	// task it belongs to; CollidedWith is the step of another cursor this one had to wait for.
+	Task         int      `json:"task"`
+	CollidedWith *StepRef `json:"collided_with"`
 
 	// Control flow (firmware with sequence_flow): Iter is the iteration numbers of the loops around the
 	// step, outermost first (empty outside a loop); AnchorUS how far jumps and late decisions moved the
@@ -577,7 +584,8 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	if len(r.Steps) > 0 {
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
 		flow := r.hasIterations()
-		head := "  LINE\tSECTION\tCOMMAND\t"
+		tasked := r.hasTasks()
+		head := "  LINE\tSECTION\t" + taskHead(tasked) + "COMMAND\t"
 		if flow {
 			head += "ITER\t"
 		}
@@ -618,6 +626,9 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			if s.ConflictWith != nil {
 				notes = append(notes, fmt.Sprintf("overlaps step %d", *s.ConflictWith))
 			}
+			if s.CollidedWith != nil {
+				notes = append(notes, "waited for step "+s.CollidedWith.String())
+			}
 			if l, ok := s.lateUSFloat(); ok && l > worst {
 				worst = l
 			}
@@ -625,16 +636,17 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 				if w := widthNote(s.WidthUS); w != "" {
 					notes = append(notes, w)
 				}
-				fmt.Fprintf(tw, "  %d\t%s\t%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
+				fmt.Fprintf(tw, "  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
 					usF(s.MeasuredUS, false), usF(s.ErrorUS, true), strings.Join(notes, ", "))
 				continue
 			}
-			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", "))
+			fmt.Fprintf(tw, "  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", "))
 		}
 		tw.Flush()
 		fmt.Fprintf(w, "worst lateness: %s\n", FormatFloatUS(worst))
 		r.renderTruncated(w)
 	}
+	r.renderTasks(w)
 	r.renderTiming(w)
 	r.renderSafety(w)
 	r.renderCapture(w)
@@ -653,7 +665,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			label = "warning"
 			warnings++
 		}
-		fmt.Fprintf(w, "%s: %s%s%s [%s, step %d]\n", label, loc, f.Message, code, dash(f.Cat), f.Step)
+		fmt.Fprintf(w, "%s: %s%s%s [%s, step %d%s]\n", label, loc, f.Message, code, dash(f.Cat), f.Step, r.faultTask(f))
 	}
 	for _, c := range r.Checks {
 		state := "ok"

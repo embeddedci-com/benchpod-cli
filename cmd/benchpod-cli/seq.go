@@ -337,6 +337,9 @@ func runSeqCheck(g *globalFlags, target string, jsonOut bool, out io.Writer) err
 			return err
 		}
 	}
+	if err := requireSeqTasks(c, g.effectiveTimeout(seqCompileTimeout), src.Text); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(seqCompileTimeout))
 	defer cancel()
 	info, err := seq.Compile(ctx, c, src, true)
@@ -517,6 +520,26 @@ func requireSeqFlow(c seq.Commander, limit time.Duration, what string) error {
 	return nil
 }
 
+var taskRe = regexp.MustCompile(`\bwith\s+task\(`)
+
+// requireSeqTasks refuses ahead when the source has a `with task(...)` block and the pod's features table has no
+// sequence_tasks (revision 37). A status that cannot be read is not a reason to stop.
+func requireSeqTasks(c seq.Commander, limit time.Duration, text string) error {
+	if !taskRe.MatchString(text) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	if ok, err := features.Has(raw, "sequence_tasks"); err == nil && !ok {
+		return &updatePodError{msg: "`with task(...)` needs pod firmware with sequence tasks (sequence_tasks, features revision 37): update the pod with `benchpod flash-self`, or write the sequence without tasks"}
+	}
+	return nil
+}
+
 // requireSeqTiming refuses ahead when the pod's features table has no sequence_timing: a pod
 // without it would run the program and ignore the timing options. A status that cannot be read is
 // not a reason to stop: the run reports its own refusal.
@@ -631,6 +654,9 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		if err := requireSeqFlow(c, g.effectiveTimeout(seqCompileTimeout), what); err != nil {
 			return err
 		}
+	}
+	if err := requireSeqTasks(c, g.effectiveTimeout(seqCompileTimeout), src.Text); err != nil {
+		return err
 	}
 	if opts.HasTiming() {
 		if err := requireSeqTiming(c, g.effectiveTimeout(seqCompileTimeout), f.require); err != nil {
