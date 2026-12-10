@@ -19,6 +19,7 @@ import (
 	"github.com/embeddedci-com/benchpod-cli/internal/errcatalog"
 	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/seq"
+	"github.com/embeddedci-com/benchpod-cli/internal/seq/engine"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 	"github.com/spf13/cobra"
 )
@@ -194,13 +195,14 @@ func seqRunTarget(f *seqRunFlags, args []string) (string, error) {
 }
 
 func newSeqCheckCmd(g *globalFlags) *cobra.Command {
-	var jsonOut bool
+	var jsonOut, onPod bool
 	cmd := &cobra.Command{
 		Use:   "check FILE.py::FUNCTION",
 		Short: "Compile a function on the pod without running it: errors with their file line",
-		Long: "Have the pod compile FUNCTION and report its steps and parameters, or the error as\n" +
-			"FILE:LINE:COL: message with the fix. Nothing runs and the pod keeps no program. This asks the pod\n" +
-			"(a dry-run compile), so it needs a connection; no pin moves. Exit code 2 for a source error.",
+		Long: "Compile FUNCTION and report its steps and parameters, or the error as FILE:LINE:COL: message\n" +
+			"with the fix. Nothing runs and no pod is needed: the compiler is the pod's own, built into this program.\n" +
+			"With --pod the connected pod does the compile instead (a dry run: no pin moves, the pod keeps no\n" +
+			"program). Exit code 2 for a source error.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out, closeOut, err := resolveOutput(g.outputFilename)
@@ -208,10 +210,11 @@ func newSeqCheckCmd(g *globalFlags) *cobra.Command {
 				return fmt.Errorf("seq check: open output: %w", err)
 			}
 			defer closeOut()
-			return runSeqCheck(g, args[0], jsonOut, out)
+			return runSeqCheckOn(g, args[0], jsonOut, onPod, out)
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the answer as JSON")
+	cmd.Flags().BoolVar(&onPod, "pod", false, "ask the connected pod to compile instead of compiling here")
 	return cmd
 }
 
@@ -272,6 +275,14 @@ func seqSource(target string) (file string, src *seq.Source, err error) {
 	}
 	src, err = seq.Extract(string(raw), fn)
 	if err != nil {
+		var we *seq.SourceWordError
+		if errors.As(err, &we) {
+			msg := fmt.Sprintf("%s:%d:%d: %s", file, we.FileLine(), we.Col, we.Message)
+			if we.Fix != "" {
+				msg += "\n  fix: " + we.Fix
+			}
+			return "", nil, &usageError{err: errors.New(msg)}
+		}
 		return "", nil, &usageError{err: fmt.Errorf("%s: %w", file, err)}
 	}
 	return file, src, nil
@@ -317,10 +328,20 @@ func startOnRefusal(pe *tcpclient.PodError) string {
 	return text + " (" + errcatalog.DocsURL("BP0113") + ")"
 }
 
+// runSeqCheck is the pod's dry-run compile (`seq check --pod`).
 func runSeqCheck(g *globalFlags, target string, jsonOut bool, out io.Writer) error {
+	return runSeqCheckOn(g, target, jsonOut, true, out)
+}
+
+// runSeqCheckOn compiles on this computer (the pod's compiler built as WebAssembly, no pod needed) or, with
+// onPod, asks the pod for a dry-run compile.
+func runSeqCheckOn(g *globalFlags, target string, jsonOut, onPod bool, out io.Writer) error {
 	file, src, err := seqSource(target)
 	if err != nil {
 		return err
+	}
+	if !onPod {
+		return seqCheckOffline(file, target, src, jsonOut, out)
 	}
 	c, where, closeConn, err := seqOpen(g, "seq check", false)
 	if err != nil {
@@ -724,10 +745,21 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	} else {
 		res.Result.Render(out, target, where, res.Interrupted)
 	}
-	if !res.Result.Passed() {
-		return &silentExit{code: exitError}
+	return seqVerdictExit(res.Result)
+}
+
+// seqVerdictExit is the exit code of a run: 0 for passed, 1 when the device under test failed, 10 for a bench
+// fault, 11 when the run proved nothing.
+func seqVerdictExit(r *seq.Result) error {
+	switch v, _ := r.Verdict(); v {
+	case "passed":
+		return nil
+	case "error":
+		return &silentExit{code: exitBenchError}
+	case "inconclusive":
+		return &silentExit{code: exitInconclusive}
 	}
-	return nil
+	return &silentExit{code: exitError}
 }
 
 // isNoProgram says the pod refused the run with BP0106: the program it holds is not the one named by prog_hash.
@@ -837,26 +869,26 @@ func seqSave(path string, s *seq.Samples, o *seq.CaptureOption) error {
 // seqJSON is the pod's result; with a capture each step also carries what was measured.
 func seqJSON(res *seq.Outcome, capture bool) string {
 	raw := strings.TrimSpace(string(res.Raw))
-	if !capture {
-		return raw
-	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(res.Raw, &doc) != nil {
 		return raw
 	}
-	var steps []map[string]json.RawMessage
-	if json.Unmarshal(doc["steps"], &steps) != nil || len(steps) != len(res.Result.Steps) {
-		return raw
-	}
-	for i, st := range res.Result.Steps {
-		for k, v := range map[string]*float64{"measured_us": st.MeasuredUS, "error_us": st.ErrorUS, "measured_width_us": st.WidthUS} {
-			if v != nil {
-				steps[i][k], _ = json.Marshal(math.Round(*v*1000) / 1000)
+	if capture {
+		var steps []map[string]json.RawMessage
+		if json.Unmarshal(doc["steps"], &steps) == nil && len(steps) == len(res.Result.Steps) {
+			for i, st := range res.Result.Steps {
+				for k, v := range map[string]*float64{"measured_us": st.MeasuredUS, "error_us": st.ErrorUS, "measured_width_us": st.WidthUS} {
+					if v != nil {
+						steps[i][k], _ = json.Marshal(math.Round(*v*1000) / 1000)
+					}
+				}
 			}
+			doc["steps"], _ = json.Marshal(steps)
 		}
 	}
-	doc["steps"], _ = json.Marshal(steps)
+	// Always the verdict, so a script reads one field: schema 1 is this shape.
 	v, reason := res.Result.Verdict()
+	doc["schema"] = json.RawMessage("1")
 	doc["verdict"], _ = json.Marshal(v)
 	if reason != "" {
 		doc["verdict_reason"], _ = json.Marshal(reason)
@@ -866,4 +898,67 @@ func seqJSON(res *seq.Outcome, capture bool) string {
 		return raw
 	}
 	return string(b)
+}
+
+// seqCheckOffline compiles with the pod's compiler as WebAssembly: the same errors, no connection.
+func seqCheckOffline(file, target string, src *seq.Source, jsonOut bool, out io.Writer) error {
+	ctx := context.Background()
+	eng, err := engine.New(ctx)
+	if err != nil {
+		return fmt.Errorf("seq check: %w", err)
+	}
+	defer eng.Close(ctx)
+	doc, err := eng.Compile(ctx, src.Text, src.LineOffset)
+	if err != nil {
+		return fmt.Errorf("seq check: %w", err)
+	}
+	if ok, _ := doc["ok"].(bool); !ok {
+		num := func(k string) int { f, _ := doc[k].(float64); return int(f) }
+		str := func(k string) string { s, _ := doc[k].(string); return s }
+		loc := seq.Location{Code: "BP0099", Line: num("line"), Col: num("col"), Step: -1,
+			Message: seq.PodWords(str("message")), Fix: seq.PodWords(str("fix"))}
+		if jsonOut {
+			b, _ := json.Marshal(map[string]any{"ok": false, "file": file, "code": loc.Code, "line": loc.Line,
+				"col": loc.Col, "message": loc.Message, "fix": loc.Fix})
+			fmt.Fprintln(out, string(b))
+		}
+		return &usageError{err: errors.New(loc.Format(file))}
+	}
+	steps, _ := doc["steps"].(float64)
+	var params []seq.Param
+	if raw, ok := doc["params"].([]any); ok {
+		for _, p := range raw {
+			if m, ok := p.(map[string]any); ok {
+				name, _ := m["name"].(string)
+				req, _ := m["required"].(bool)
+				params = append(params, seq.Param{Name: name, Required: req})
+			}
+		}
+	}
+	if jsonOut {
+		if params == nil {
+			params = []seq.Param{}
+		}
+		b, _ := json.Marshal(map[string]any{"ok": true, "file": file, "steps": int(steps), "params": params})
+		fmt.Fprintln(out, string(b))
+		return nil
+	}
+	fmt.Fprintf(out, "%s: compiles (%d steps)\n", target, int(steps))
+	printSeqParams(out, params)
+	return nil
+}
+
+func printSeqParams(out io.Writer, params []seq.Param) {
+	if len(params) == 0 {
+		return
+	}
+	var ps []string
+	for _, p := range params {
+		if p.Required {
+			ps = append(ps, p.Name+" (required)")
+		} else {
+			ps = append(ps, p.Name)
+		}
+	}
+	fmt.Fprintf(out, "parameters (--arg name=value): %s\n", strings.Join(ps, ", "))
 }

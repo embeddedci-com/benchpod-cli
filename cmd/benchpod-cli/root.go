@@ -10,6 +10,7 @@ import (
 	"github.com/embeddedci-com/benchpod-cli/internal/ci"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
@@ -118,7 +119,7 @@ func newRootCmd() *cobra.Command {
 	pf.StringVar(&g.outputFilename, "out", "", "write command output to this file instead of stdout (benchpod ci: the run folder)")
 	pf.DurationVar(&g.timeout, "timeout", 0, "overall command deadline (0 = per-command default)")
 	pf.StringVar(&g.tls, "tls", "auto",
-		"TLS to the pod's LAN API: auto (TLS on 8443 when the pod has it, pinned on first use), on (TLS only) or off (plaintext 8080: firmware 4.0 answers it on the LAN only after `benchpod lan-tls https-only off`)")
+		"TLS to the pod's LAN API: auto (TLS on 8443 when the pod has it, pinned on first use), on (TLS only) or off (plaintext 8080: firmware 4.0 answers it on the LAN only after 'benchpod lan-tls https-only off')")
 	pf.StringVar(&g.tlsCA, "tls-ca", "", "PEM file of CA certificates: verify the pod's TLS certificate and name against them instead of pinning")
 	pf.StringVar(&g.org, "org", "",
 		"embeddedci.com organization for cloud calls (embeddedci:<name>, login-backed commands): its id, slug or name (default: the active organization in the web app; also BENCHPOD_ORG)")
@@ -167,6 +168,14 @@ func newRootCmd() *cobra.Command {
 			root.AddCommand(c)
 		}
 	}
+	// pflag writes a bool flag as --json[=true|false]; the plain form says the same in fewer characters.
+	cobra.AddTemplateFunc("flagUsages", func(fs *pflag.FlagSet) string {
+		return strings.ReplaceAll(fs.FlagUsages(), "[=true|false]", "")
+	})
+	tmpl := root.UsageTemplate()
+	tmpl = strings.ReplaceAll(tmpl, ".LocalFlags.FlagUsages", "flagUsages .LocalFlags")
+	tmpl = strings.ReplaceAll(tmpl, ".InheritedFlags.FlagUsages", "flagUsages .InheritedFlags")
+	root.SetUsageTemplate(tmpl)
 	return root
 }
 

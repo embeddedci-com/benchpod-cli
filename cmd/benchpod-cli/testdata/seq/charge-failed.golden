@@ -27,5 +27,5 @@ run health: 1 miss (max_misses 3), pod load 4.5 %
 fault: tests/test_charger.py:9: monitor estop: ESTOP read 1, expected 0 [monitor, step 4]
 warning: tests/test_charger.py:17: step started 56 us after its plan (bound 50 us) [timing, step 5]
 check tests/test_charger.py:17: FAILED: DONE is high after the charge
-failed: 7 steps, 1 faults, 1 warning
+failed: 7 steps, 1 fault, 1 warning
 verdict: failed (monitor: monitor estop: ESTOP read 1, expected 0)

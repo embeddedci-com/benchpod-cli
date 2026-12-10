@@ -14,7 +14,7 @@ const seqTaskFile = `from embeddedci import on_pod
 @on_pod
 def beat(bp):
     bp.gpio("RUN").high()
-    with task(name="heartbeat", join=True):
+    with task(name="heartbeat"):
         bp.gpio("HB").high()
         sleep(500 * us)
         bp.gpio("HB").low()

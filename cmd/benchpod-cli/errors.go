@@ -117,6 +117,10 @@ const (
 
 	exitDetectNothing   = 8 // detect found no chip
 	exitDetectUnpowered = 9 // detect: target power is off, nothing was probed
+
+	// seq run: exit 1 is the device under test failing, these two say the bench or the run, not the device.
+	exitBenchError   = 10 // seq run: a bench fault (the pod, the link or a step the pod could not run), not the device
+	exitInconclusive = 11 // seq run: the run stopped early with no failing fault, so nothing was proven
 )
 
 // exitCodesHelp is the exit-code table for the root command's help.
@@ -132,7 +136,10 @@ const exitCodesHelp = "Exit codes:\n" +
 	"  7  update the pod: its firmware is too old for this CLI (firmware before 4.0:\n" +
 	"     `benchpod flash-self`) or lacks what the command needs\n" +
 	"  8  benchpod detect found no chip\n" +
-	"  9  benchpod detect: target power is off, nothing was probed"
+	"  9  benchpod detect: target power is off, nothing was probed\n" +
+	"  10 benchpod seq run: a bench fault (the pod, the link, a step the pod could not run), not the device\n" +
+	"  11 benchpod seq run: inconclusive, the run stopped early with no failing fault\n" +
+	"     (benchpod seq run exits 1 when the device under test failed a check or a fault)"
 
 // usageError marks a command-line mistake (exit code 2).
 type usageError struct{ err error }

@@ -624,9 +624,9 @@ func (l Location) Format(file string) string {
 			fmt.Fprintf(&b, ":%d", l.Col)
 		}
 	}
-	fmt.Fprintf(&b, ": %s (%s)", l.Message, l.Code)
+	fmt.Fprintf(&b, ": %s (%s)", PodWords(l.Message), l.Code)
 	if l.Fix != "" {
-		fmt.Fprintf(&b, "\n  fix: %s", l.Fix)
+		fmt.Fprintf(&b, "\n  fix: %s", PodWords(l.Fix))
 	}
 	return b.String()
 }

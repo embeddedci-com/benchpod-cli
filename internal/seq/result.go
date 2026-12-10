@@ -665,7 +665,11 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			label = "warning"
 			warnings++
 		}
-		fmt.Fprintf(w, "%s: %s%s%s [%s, step %d%s]\n", label, loc, f.Message, code, dash(f.Cat), f.Step, r.faultTask(f))
+		step := ""
+		if f.Step >= 0 {
+			step = fmt.Sprintf(", step %d", f.Step)
+		}
+		fmt.Fprintf(w, "%s: %s%s%s [%s%s%s]\n", label, loc, PodWords(f.Message), code, dash(f.Cat), step, r.faultTask(f))
 	}
 	for _, c := range r.Checks {
 		state := "ok"
@@ -691,7 +695,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	} else if summary == "done" {
 		summary = "failed"
 	}
-	fmt.Fprintf(w, "%s: %d steps, %d faults%s%s\n", summary, len(r.Steps), r.failures(), warned, extra)
+	fmt.Fprintf(w, "%s: %d steps, %d %s%s%s\n", summary, len(r.Steps), r.failures(), plural(r.failures(), "fault", "faults"), warned, extra)
 	if v, reason := r.Verdict(); reason != "" {
 		fmt.Fprintf(w, "verdict: %s (%s)\n", v, reason)
 	} else {

@@ -1140,6 +1140,11 @@ stderr with a `[benchpod]` prefix.
 | `7`  | Update the pod: its firmware is older than this CLI drives (firmware before 4.0: run `benchpod flash-self`), or it lacks what the command needs (`BP0002`, `BP0017`, `BP0060`). `benchpod detect` exits `7` too when it found nothing because the pod's firmware does not run the SWD and JTAG ID read through embeddedci.com (before 4.0.11). |
 | `8`  | `benchpod detect` found no chip. |
 | `9`  | `benchpod detect`: target power is off, so nothing was probed. |
+| `10` | `benchpod seq run`: a bench fault (the pod, the link or a step the pod could not run), not the device. (`benchpod ci` uses `10` and up for its own results.) |
+| `11` | `benchpod seq run`: inconclusive, the run stopped early with no failing fault, so nothing was proven. |
+
+`benchpod seq run` exits `0` for `passed`, `1` when the device under test failed a check or a fault, `10` for a bench
+fault and `11` for an inconclusive run, so a script can tell a failing device from a broken bench.
 
 `benchpod ci` has its own exit codes (a CI result, not a command's): see
 [Exit codes of `benchpod ci`](#exit-codes-of-benchpod-ci).
@@ -1451,7 +1456,7 @@ def pulse(bp, width=1 * ms):
 ```
 
 ```bash
-benchpod seq check pulse.py::pulse
+benchpod seq check pulse.py::pulse             # compiles here, no pod needed
 benchpod seq run pulse.py::pulse --arg width=1ms
 benchpod seq show seq/1-pulse.seq.json.gz     # a run the Python SDK saved; works offline
 ```
@@ -1667,13 +1672,15 @@ fail the run. Exit code 0 is a `passed` verdict.
 
 ### `benchpod seq check FILE.py::FUNCTION`
 
-Compile the function on the pod without keeping the program (a dry-run compile) and print its
-steps and parameters, or the error as `FILE:LINE:COL: message` with the fix (exit code 2). Nothing
-runs and no pin moves, but it needs a pod connection.
+Compile the function and print its steps and parameters, or the error as `FILE:LINE:COL: message` with the fix
+(exit code 2). No pod, no connection and no login: the compiler is the pod's own, built into this program as
+WebAssembly, so what compiles here compiles on the pod. With `--pod` the connected pod does the compile instead (a
+dry run; no pin moves and the pod keeps no program).
 
 | Flag     | Default | Purpose |
 |----------|---------|---------|
-| `--json` | `false` | Print `{"ok":true,"steps":N,"prog_bytes":N,"params":[...]}`, or for an error `{"ok":false,"code","line","col","message","fix"}`. |
+| `--json` | `false` | Print `{"ok":true,"steps":N,"params":[...]}`, or for an error `{"ok":false,"code","line","col","message","fix"}`. |
+| `--pod`  | `false` | Ask the connected pod to compile instead of compiling here (adds `prog_bytes` to the answer and checks the pod's firmware has what the function uses). |
 
 ### `benchpod seq show FILE.seq.json.gz`
 

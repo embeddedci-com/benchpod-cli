@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -133,7 +134,17 @@ func TestSeqRunJSONIsRawResult(t *testing.T) {
 	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out.String()) != seqResult {
+	// the pod's result unchanged, plus the verdict and the schema number
+	var got, want map[string]any
+	if json.Unmarshal(out.Bytes(), &got) != nil || json.Unmarshal([]byte(seqResult), &want) != nil {
+		t.Fatalf("%s", out.String())
+	}
+	if got["verdict"] != "passed" || got["schema"] != 1.0 {
+		t.Fatalf("the json always has the verdict and the schema: %s", out.String())
+	}
+	delete(got, "verdict")
+	delete(got, "schema")
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s", out.String())
 	}
 }
@@ -149,7 +160,7 @@ func TestSeqRunFailedExitsOne(t *testing.T) {
 	if err == nil || !asSilent(err, &quiet) || quiet.code != exitError {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.Contains(out.String(), "failed: 2 steps, 1 faults") || !strings.Contains(out.String(), ":8: busy (BP0031)") {
+	if !strings.Contains(out.String(), "failed: 2 steps, 1 fault") || !strings.Contains(out.String(), ":8: busy (BP0031)") {
 		t.Fatalf("%s", out.String())
 	}
 }
@@ -687,5 +698,56 @@ func TestSeqTimeoutOverTheLongestRunIsRefused(t *testing.T) {
 	}
 	if len(f.reqs) != 0 {
 		t.Fatalf("something was sent: %v", f.reqs)
+	}
+}
+
+func TestSeqCheckOfflineNeedsNoPod(t *testing.T) {
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	// no useSeqFake: nothing may connect
+	if err := runSeqCheckOn(&globalFlags{}, p+"::pulse", false, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "pulse") || !strings.Contains(out.String(), "compiles (") || !strings.Contains(out.String(), "width") {
+		t.Fatalf("%s", out.String())
+	}
+	bad := writeSeqFile(t, "def f(bp):\n    time.sleep(1)\n")
+	err := runSeqCheckOn(&globalFlags{}, bad+"::f", false, false, &bytes.Buffer{})
+	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), bad+":2:") {
+		t.Fatalf("a source error is FILE:LINE:COL with the usage exit: %v", err)
+	}
+}
+
+func TestSeqCheckTranslatesTheSDKWords(t *testing.T) {
+	p := writeSeqFile(t, "def f(bp):\n    with prepare():\n        bp.power_on('3v3')\n    with task(name=\"hb\"):\n        bp.gpio(3).high()\n    assert 1 < 2, \"ok\"\n")
+	if err := runSeqCheckOn(&globalFlags{}, p+"::f", false, false, &bytes.Buffer{}); err != nil {
+		t.Fatalf("prepare, a waiting task and assert compile: %v", err)
+	}
+}
+
+func TestSeqVerdictExitCodes(t *testing.T) {
+	mk := func(raw string) *seq.Result {
+		r, err := seq.ParseResult([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, c := range []struct {
+		raw  string
+		want int
+	}{
+		{`{"status":"done","steps":[],"faults":[],"checks":[]}`, 0},
+		{`{"status":"failed","steps":[],"faults":[{"cat":"bus","step":0,"line":3,"message":"NACK"}],"checks":[]}`, exitError},
+		{`{"status":"failed","steps":[],"faults":[{"cat":"connection","step":-1,"line":0,"message":"link lost"}],"checks":[]}`, exitBenchError},
+		{`{"status":"aborted","steps":[],"faults":[],"checks":[]}`, exitInconclusive},
+	} {
+		got := 0
+		if err := seqVerdictExit(mk(c.raw)); err != nil {
+			got = err.(*silentExit).code
+		}
+		if got != c.want {
+			t.Errorf("%s: exit %d, want %d", c.raw, got, c.want)
+		}
 	}
 }
