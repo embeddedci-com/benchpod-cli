@@ -286,3 +286,26 @@ func TestASessionReconnectsAndResendsACommandWithAnID(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The pod gates a line by what it carries and by the connection it arrives on, never by a handshake of ours:
+// the resend is the first line again.
+func TestTheResendIsTheSameLineAsTheFirstSend(t *testing.T) {
+	fastResends(t)
+	p := newIDPod(t, 38, map[string]map[int]string{"gpio": {1: "after"}})
+	c := idClient(t, p)
+	if _, err := c.Command(testContext(t), map[string]any{"cmd": "gpio", "pin": 3}); err != nil {
+		t.Fatal(err)
+	}
+	var sent [][]byte
+	p.mu.Lock()
+	for _, l := range p.lines {
+		if l["cmd"] == "gpio" {
+			b, _ := json.Marshal(l)
+			sent = append(sent, b)
+		}
+	}
+	p.mu.Unlock()
+	if len(sent) != 2 || string(sent[0]) != string(sent[1]) || !strings.Contains(string(sent[0]), "req_id") {
+		t.Errorf("lines %s", sent)
+	}
+}
