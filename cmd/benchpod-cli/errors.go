@@ -137,9 +137,9 @@ const exitCodesHelp = "Exit codes:\n" +
 	"     `benchpod flash-self`) or lacks what the command needs\n" +
 	"  8  benchpod detect found no chip\n" +
 	"  9  benchpod detect: target power is off, nothing was probed\n" +
-	"  10 benchpod seq run: a bench fault (the pod, the link, a step the pod could not run), not the device\n" +
-	"  11 benchpod seq run: inconclusive, the run stopped early with no failing fault\n" +
-	"     (benchpod seq run exits 1 when the device under test failed a check or a fault)"
+	"  10 benchpod sequence run: a bench fault (the pod, the link, a step the pod could not run), not the device\n" +
+	"  11 benchpod sequence run: inconclusive, the run stopped early with no failing fault\n" +
+	"     (benchpod sequence run exits 1 when the device under test failed a check or a fault)"
 
 // usageError marks a command-line mistake (exit code 2).
 type usageError struct{ err error }

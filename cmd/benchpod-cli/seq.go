@@ -41,12 +41,14 @@ func (e *silentExit) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func newSeqCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "seq",
-		Short: "Run a timed sequence on the pod: a Python function whose steps start at their deadlines",
+		Use:     "sequence",
+		Aliases: []string{"seq"},
+		Short:   "Run a timed sequence on the pod: a Python function whose steps start at their deadlines",
 		Long: "A sequence is a Python function (a small subset of Python) that the pod compiles and runs on\n" +
 			"its own clock, so the gaps between steps are set by the pod and not by the network.\n" +
-			"`benchpod seq check` compiles one without running it; `benchpod seq run` runs it and prints\n" +
-			"when each step was planned and when it started; `benchpod seq show` prints a saved run.",
+			"`benchpod sequence check` compiles one without running it (no pod needed); `benchpod sequence run`\n" +
+			"runs it and prints when each step was planned and when it started; `benchpod sequence show` prints a\n" +
+			"saved run. `seq` is short for `sequence`.",
 	}
 	cmd.AddCommand(newSeqRunCmd(g), newSeqCheckCmd(g), newSeqShowCmd(g))
 	return cmd
@@ -71,7 +73,11 @@ type seqRunFlags struct {
 	captureLA   string // --capture=LIST: the channels (numbers, laN or wiring names); "" the ones the program drives
 	captureADC  string // --capture-adc SRC
 	captureRate float64
-	save        string // --save FILE
+	save        string // --capture-file FILE
+	capturePins string // --capture-pins LIST
+	runTimeout  time.Duration
+
+	verbose bool // -v: the executor's diagnostics
 }
 
 func newSeqRunCmd(g *globalFlags) *cobra.Command {
@@ -80,52 +86,20 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 		Use:   "run FILE.py::FUNCTION",
 		Short: "Compile a function and run it on the pod, each step at its deadline",
 		Long: "Find FUNCTION in FILE.py (a decorator such as @on_pod above it is skipped), have the pod compile\n" +
-			"it and run it. Time 0 is the first step of the timed body; sleep(...) and at(...) set when\n" +
-			"the next step starts. The result lists every step with its planned and issued time and how\n" +
-			"late it started.\n\n" +
-			"--arg name=value gives a parameter of the function: JSON when it parses (3, true, \"text\"),\n" +
-			"a time with a unit (1ms, 250us, 2s) as seconds, else text. The global --timeout is how long\n" +
-			"the pod lets the run take (default 60 s, up to 600 s). The wiring profile is the pod's default,\n" +
-			"or the one --wiring-profile names: its pin names can be used in the sequence.\n\n" +
-			"Ctrl-C aborts the run: the pod stops the body, runs the finally block and the result is\n" +
-			"printed. A run without --async is stopped by closing the connection, which only firmware with\n" +
-			"link-loss handling acts on; older firmware runs the body to its end first (the CLI says so).\n" +
-			"--async starts the run and polls it over one connection instead of waiting for the answer, and\n" +
-			"an abort always reaches it: use it for long bodies.\n\n" +
-			"Each body step runs at a timing level, shown in the LEVEL column: hard (a timer edge applies\n" +
-			"FPGA frames armed before the deadline, within one FPGA clock, 41.7 ns; gpio steps about 41 us or\n" +
-			"more apart, gateware 70 and later), bounded (only an FPGA write\n" +
-			"the pod prepared before the run happens at the deadline, within 2 us: gpio on one pin,\n" +
-			"gpio.pulse and trigger_out) or best_effort (the whole command runs at its deadline).\n" +
-			"--require bounded refuses a program with a best-effort step and --require hard one that would not run\n" +
-			"hard (BP0111). A hard step that misses its guarantee fails the run. --trigger-out PIN gives\n" +
-			"a 1 us pulse on PIN at t0 for a scope or logic analyzer, --mark-steps PIN toggles PIN with every\n" +
-			"body step, and --allow-overlap runs steps that collide on one resource (BP0110) and marks them.\n" +
-			"A PIN is an LA channel number, LA5 or a wiring name. A bounded step that starts more than 2 us\n" +
-			"late is a warning, not a failure.\n\n" +
-			"A sequence can wait for the DUT with bp.wait_for(rising(\"ACK\"), timeout=10 * ms) (falling and edge\n" +
-			"too): the steps after it are timed from the edge on the FPGA clock, the first at least 60 us\n" +
-			"after it (2.06 ms when the timeout is over 100 ms). The table shows the edge each wait saw and how long\n" +
-			"it waited; no edge in time is a wait_timeout fault. --start-on PIN[:rising|falling|edge] makes t0 an\n" +
-			"external edge: the pod prepares and arms the run, then waits for it for --start-timeout (default 10 s),\n" +
-			"and a missing edge is a start_timeout fault with nothing run. It cannot be combined with --trigger-out or\n" +
-			"--capture (BP0113). Both need pod firmware with sequence_wait.\n\n" +
-			"Safety (pod firmware with sequence_safety): a sequence can hold a `with safe_state():` block that runs\n" +
-			"on an emergency before finally, `monitor(...)` conditions the pod checks while the body runs, and\n" +
-			"`max_duration=` limits on outputs. The result then shows monitors, safe_state, link and max_duration\n" +
-			"sections. By default only a monitor with on_fail=\"safe_state\", the connection, abort, timeout and\n" +
-			"max_duration run the safe state; --safe-state-on any_fault runs it for every fault that stops the body.\n" +
-			"An --async run also has a heartbeat: the pod trips (safe_state, then finally) when no command arrives\n" +
-			"on the run's connection for --link-timeout (200ms to 10m, 0 turns it off; default 2s over LAN and USB,\n" +
-			"10s over embeddedci.com). A closed connection always trips. A run without --async sends no commands\n" +
-			"while it runs, so it has no heartbeat.\n\n" +
-			"Exit codes: 0 the run is done with no fault, 1 it failed or was aborted, 2 the\n" +
-			"source does not compile or the program is refused at its line (the error is printed as\n" +
-			"FILE:LINE:COL: message with the fix; BP0110 and BP0111 are of this kind), and\n" +
-			"the usual 3 to 7 for a pod that refuses, is busy (BP0105, another sequence runs), is\n" +
-			"unreachable or too old.",
+			"it and run it. Time 0 is the first step of the body; sleep(...) and at(...) set when the next step\n" +
+			"starts. The result lists every step with its planned and issued time and how late it started.\n\n" +
+			"--arg name=value gives a parameter of the function (JSON when it parses; 1ms, 250us and 2s are seconds).\n" +
+			"--run-timeout is how long the pod lets the run take (default 60 s, up to 600 s). Pin names in the\n" +
+			"sequence come from the pod's default wiring profile, or the one --wiring-profile names.\n" +
+			"--require bounded|hard refuses a program with a step that would not run at that timing level.\n" +
+			"--capture records the pins and shows when each step really happened (--capture-pins LIST, --capture-file FILE).\n" +
+			"-v adds the executor's diagnostics. Ctrl-C aborts the run; the pod runs its finally block.\n\n" +
+			"Exit codes: 0 passed, 1 the device under test failed, 2 the source does not compile (printed as\n" +
+			"FILE:LINE:COL: message with the fix), 10 a bench fault (the pod or the link), 11 inconclusive, and\n" +
+			"the usual 3 to 7 for a pod that refuses, is busy, is unreachable or too old.\n\n" +
+			"Every option, safety (safe_state, monitors), waits and timing levels: see the README.",
 		Example: "  # a 1 ms pulse on a named pin\n" +
-			"  benchpod seq run pulse.py::pulse --arg width=1ms\n\n" +
+			"  benchpod sequence run pulse.py::pulse --arg width=1ms\n\n" +
 			"  # pulse.py:\n" +
 			"  #   def pulse(bp, width=1 * ms):\n" +
 			"  #       try:\n" +
@@ -139,10 +113,20 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if f.capturePins != "" {
+				f.captureLA = f.capturePins
+				f.capture = true
+			}
 			f.capture = f.capture || f.captureADC != ""
 			f.linkTimeoutSet = cmd.Flags().Changed("link-timeout")
+			if f.linkTimeoutSet && f.linkTimeout > 0 {
+				f.async = true // the heartbeat belongs to a polled run
+			}
+			if f.runTimeout > 0 {
+				g.timeout = f.runTimeout
+			}
 			if !f.capture && (f.save != "" || f.captureRate > 0) {
-				return usageErrorf("--save and --capture-rate need --capture or --capture-adc")
+				return usageErrorf("--capture-file and --capture-rate need --capture or --capture-adc")
 			}
 			out, closeOut, err := resolveOutput(g.outputFilename)
 			if err != nil {
@@ -155,7 +139,10 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&f.args, "arg", nil, "a parameter of the function as name=value, repeatable (1ms, 250us and 2s are seconds)")
-	cmd.Flags().BoolVar(&f.async, "async", false, "start the run and poll it, instead of waiting for the pod's answer")
+	cmd.Flags().BoolVar(&f.async, "async", false, "start the run and poll it, instead of waiting for the pod's answer (implied by --link-timeout)")
+	_ = cmd.Flags().MarkHidden("async")
+	cmd.Flags().BoolVarP(&f.verbose, "verbose", "v", false, "also print the executor's diagnostics: the t0 line, the timing summary, the truncation note")
+	cmd.Flags().DurationVar(&f.runTimeout, "run-timeout", 0, "how long the pod lets the run take, e.g. 90s (default 60s, at most 10m; same as the global --timeout)")
 	cmd.Flags().BoolVar(&f.jsonOut, "json", false, "print the pod's result as JSON (with --capture, each step also has measured_us, error_us and measured_width_us)")
 	cmd.Flags().StringVar(&f.require, "require", "", "refuse the run when a body step would not run at this timing level (bounded or hard)")
 	cmd.Flags().StringVar(&f.triggerOut, "trigger-out", "", "a pin (LA channel, LA5 or a wiring name) that gets a 1 us pulse at t0")
@@ -165,11 +152,14 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 	cmd.Flags().DurationVar(&f.startTimeout, "start-timeout", 0, "how long --start-on waits for its edge, e.g. 500ms or 30s (default 10s, at most 10m)")
 	cmd.Flags().StringVar(&f.safeStateOn, "safe-state-on", "", "which faults run the sequence's safe_state block: emergency (default) or any_fault")
 	cmd.Flags().DurationVar(&f.linkTimeout, "link-timeout", 0, "an --async run's heartbeat: the pod runs safe_state when no command arrives for this long, e.g. 2s; 0 is off (default 2s LAN/USB, 10s cloud)")
-	cmd.Flags().StringVar(&f.captureLA, "capture", "", "record the pins during the run and show when each step really happened; =LIST names the LA channels (1,2,READY), default the pins the program drives")
+	cmd.Flags().StringVar(&f.captureLA, "capture", "", "record the pins during the run and show when each step really happened (--capture=LIST still names the channels)")
 	cmd.Flags().Lookup("capture").NoOptDefVal = "*"
+	cmd.Flags().StringVar(&f.capturePins, "capture-pins", "", "the LA channels to record, e.g. 1,2,READY (default: the pins the program drives); implies --capture")
 	cmd.Flags().StringVar(&f.captureADC, "capture-adc", "", "also record the ADC from this source: ext, cal1, cal2 or current_in")
 	cmd.Flags().Var(newFrequencyValue(0, &f.captureRate), "capture-rate", "LA sample rate of the capture, e.g. 12MHz (default: the fastest that holds the run)")
-	cmd.Flags().StringVar(&f.save, "save", "", "write the capture to FILE (a VCD of the LA channels; the ADC counts go to FILE.adc.csv)")
+	cmd.Flags().StringVar(&f.save, "capture-file", "", "write the capture to FILE (a VCD of the LA channels; the ADC counts go to FILE.adc.csv)")
+	cmd.Flags().StringVar(&f.save, "save", "", "same as --capture-file")
+	_ = cmd.Flags().MarkHidden("save")
 	return cmd
 }
 
@@ -743,7 +733,7 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	if f.jsonOut {
 		fmt.Fprintln(out, seqJSON(res, capOpt != nil))
 	} else {
-		res.Result.Render(out, target, where, res.Interrupted)
+		res.Result.RenderV(out, target, where, res.Interrupted, f.verbose)
 	}
 	return seqVerdictExit(res.Result)
 }

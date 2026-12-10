@@ -1140,10 +1140,10 @@ stderr with a `[benchpod]` prefix.
 | `7`  | Update the pod: its firmware is older than this CLI drives (firmware before 4.0: run `benchpod flash-self`), or it lacks what the command needs (`BP0002`, `BP0017`, `BP0060`). `benchpod detect` exits `7` too when it found nothing because the pod's firmware does not run the SWD and JTAG ID read through embeddedci.com (before 4.0.11). |
 | `8`  | `benchpod detect` found no chip. |
 | `9`  | `benchpod detect`: target power is off, so nothing was probed. |
-| `10` | `benchpod seq run`: a bench fault (the pod, the link or a step the pod could not run), not the device. (`benchpod ci` uses `10` and up for its own results.) |
-| `11` | `benchpod seq run`: inconclusive, the run stopped early with no failing fault, so nothing was proven. |
+| `10` | `benchpod sequence run`: a bench fault (the pod, the link or a step the pod could not run), not the device. (`benchpod ci` uses `10` and up for its own results.) |
+| `11` | `benchpod sequence run`: inconclusive, the run stopped early with no failing fault, so nothing was proven. |
 
-`benchpod seq run` exits `0` for `passed`, `1` when the device under test failed a check or a fault, `10` for a bench
+`benchpod sequence run` exits `0` for `passed`, `1` when the device under test failed a check or a fault, `10` for a bench
 fault and `11` for an inconclusive run, so a script can tell a failing device from a broken bench.
 
 `benchpod ci` has its own exit codes (a CI result, not a command's): see
@@ -1435,7 +1435,7 @@ benchpod adc-range low
 benchpod adc-range test
 ```
 
-### `benchpod seq`
+### `benchpod sequence`
 
 Timed sequences (pod firmware with the `sequences` feature; older firmware answers "this pod's
 firmware is too old"). A sequence is a Python function, a small subset of the language, that the
@@ -1456,9 +1456,9 @@ def pulse(bp, width=1 * ms):
 ```
 
 ```bash
-benchpod seq check pulse.py::pulse             # compiles here, no pod needed
-benchpod seq run pulse.py::pulse --arg width=1ms
-benchpod seq show seq/1-pulse.seq.json.gz     # a run the Python SDK saved; works offline
+benchpod sequence check pulse.py::pulse             # compiles here, no pod needed
+benchpod sequence run pulse.py::pulse --arg width=1ms
+benchpod sequence show seq/1-pulse.seq.json.gz     # a run the Python SDK saved; works offline
 ```
 
 The function is found by name at any indentation. A decorator line above it (`@on_pod`,
@@ -1475,12 +1475,12 @@ had happened; an error stays the same error. This covers `seq run`, `spi-flash` 
 LAN, the USB network and embeddedci.com. A pod without the feature gets no id and no resend: a command lost
 mid-way fails with the connection error, and you check the pod before running it again.
 
-### `benchpod seq run FILE.py::FUNCTION`
+### `benchpod sequence run FILE.py::FUNCTION`
 
 Compile the function on the pod and run it. It prints a table with one row per step (the file line,
 the section, the command, its timing level, the planned time, the time the step started and how late
 it was), a summary of the hard and bounded steps, the faults with their file lines, the function's return value
-and one verdict line. Times are microseconds since the start of the section (the body, or `finally`).
+and one closing line (`PASSED  pulse.py::pulse on benchpod-30a9f1 (run 7): 4 steps, 1 warning, worst late 3.2 us (#1)`; `-v` adds the executor's diagnostics). Times are microseconds since the start of the section (the body, or `finally`).
 
 Each body step runs at one of three timing levels, shown in the `LEVEL` column. `hard`: nothing runs on
 the CPU at the deadline. The pod writes the step's FPGA frames into the gateware's arm buffer before it,
@@ -1583,7 +1583,7 @@ but is dead (a pulled cable, a dropped WebSocket) an `--async` run has a heartbe
 on the run's connection, and the pod trips when none arrives for `--link-timeout`. The default is 2 s over a LAN
 or USB connection and 10 s over embeddedci.com; the CLI polls at most every quarter of it. A lost link is a
 `connection` fault (the bench's: verdict `error`). A run without `--async` sends no commands while it runs, so it has no
-heartbeat and `--link-timeout` needs `--async`. If the CLI loses the connection of an `--async` run, it stops with an
+heartbeat and `--link-timeout` makes the run an `--async` one. If the CLI loses the connection of an `--async` run, it stops with an
 error naming the run id; the pod has tripped its safe state by then.
 
 The output gets these sections when the program uses them (the names are the SDK's `result.monitors`,
@@ -1629,7 +1629,8 @@ any command (BP0105 is 4, busy).
 | Flag      | Default | Purpose |
 |-----------|---------|---------|
 | `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
-| `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
+| `--verbose`, `-v` | `false` | Also print the executor's diagnostics: the t0 line, the timing summary (hard and bounded steps, ppm, load), the worst lateness and the truncation note. The default is the table, the faults and one closing line. |
+| `--run-timeout` | `60s` | How long the pod lets the run take (up to `10m`); the same as the global `--timeout`. |
 | `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`, and for hard steps `fpga_ts`, `ran_bounded`, `guarantee_broken`; a `wait_for` step has `la`, `edge`, `timeout_us`, `measured_us` (the edge), `waited_us`, `seen_late_us`, `fpga_ts`, and the step after it may have `after_edge`), `faults` (a timing fault may have `guarantee_broken` or `max_misses_exceeded`), `checks`, `monitors`, `safe_state`, `link`, `max_duration`, `timing` (`bounded_steps`, `hard_steps`, `fpga` with `clk_hz`, `t0_ts`, `ppm`, `arm_ns`, `status_ns`, `slack_ns`, `prep_ns`, `check_ns`, `gap_ns`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out`, `mark_steps`, and `t0_source` (`timer` or `start_on`), `start_on` and `t0_edge_fpga_ts`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
 | `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; `hard`: when one would run below hard (needs the `sequence_hard` feature, gateware 70 or later). The error names the first one and its line. |
 | `--trigger-out` | (none) | A pin (an LA channel number, `LA9` or a wiring name) that gets a 1 us high pulse at t0, for a scope or logic analyzer. When the first bounded step is within about 23 us of t0 the pulse rides in that step's write. |
@@ -1638,18 +1639,19 @@ any command (BP0105 is 4, busy).
 | `--start-on` | (none) | Start the run on an edge: `PIN` or `PIN:EDGE`, where PIN is an LA channel number, `LA6` or a wiring name and EDGE is `rising` (default), `falling` or `edge` (either). t0 is that edge. Needs `sequence_wait`; not with `--trigger-out` or `--capture`. |
 | `--start-timeout` | `10s` | How long `--start-on` waits for its edge (`500ms`, `30s`; 1 ms to 10 min). No edge in time fails the run (`start_timeout`, verdict `error`) with nothing run. |
 | `--safe-state-on` | `emergency` | Which faults run the sequence's `safe_state` block: `emergency` (a monitor with `on_fail="safe_state"`, a lost link, Ctrl-C, the timeout, `max_duration`, `max_misses`) or `any_fault` (every fault that stops the body). Needs `sequence_safety`. |
-| `--link-timeout` | `2s` (LAN, USB), `10s` (embeddedci.com) | An `--async` run's heartbeat: the pod runs `safe_state` and `finally` when no command arrives on the run's connection for this long (`200ms` to `10m`; `0` turns it off). Needs `--async` and `sequence_safety`; the default is sent only to a pod that has the feature. |
+| `--link-timeout` | `2s` (LAN, USB), `10s` (embeddedci.com) | A polled run's heartbeat (`--link-timeout` makes the run polled): the pod runs `safe_state` and `finally` when no command arrives on the run's connection for this long (`200ms` to `10m`; `0` turns it off). Needs `sequence_safety`; the default is sent only to a pod that has the feature. |
 | `--capture` | off | Record the pins during the run and show when each step really happened (see below). `--capture=1,2,READY` names the LA channels (numbers, `laN` or wiring names); alone it uses the pins the program drives, or all 14. |
 | `--capture-adc` | (none) | Also record the ADC from this source: `ext`, `cal1`, `cal2` or `current_in`. On its own it records the ADC only. |
 | `--capture-rate` | the pod picks | LA sample rate of the capture, for example `12MHz` (24 MHz divided by a whole number, at most 12 MS/s). |
-| `--save`  | (none)  | Write the capture to FILE: a VCD of the LA channels; the ADC counts go to `FILE.adc.csv`. |
+| `--capture-pins` | the pins the program drives | The LA channels to record (numbers, `laN` or wiring names), for example `--capture-pins 1,2,READY`; implies `--capture`. `--capture=LIST` still works. |
+| `--capture-file` | (none) | Write the capture to FILE: a VCD of the LA channels; the ADC counts go to `FILE.adc.csv`. (`--save` is the old name.) |
 
 ```bash
-benchpod seq run pulse.py::pulse --arg width=1ms
-benchpod seq run boot.py::boot --arg hold=5ms --wiring-profile nucleo --json
-benchpod seq run edge.py::edge --require bounded --trigger-out LA9 --mark-steps LA10
-benchpod seq run pulse.py::pulse --capture --save pulse.vcd
-benchpod seq run after_trigger.py::go --start-on TRIG:falling --start-timeout 30s
+benchpod sequence run pulse.py::pulse --arg width=1ms
+benchpod sequence run boot.py::boot --arg hold=5ms --wiring-profile nucleo --json
+benchpod sequence run edge.py::edge --require bounded --trigger-out LA9 --mark-steps LA10
+benchpod sequence run pulse.py::pulse --capture --capture-file pulse.vcd
+benchpod sequence run after_trigger.py::go --start-on TRIG:falling --start-timeout 30s
 ```
 
 **Measured runs** (`--capture`, pod firmware with the `sequence_capture` feature): the pod records
@@ -1670,7 +1672,7 @@ The last line is the verdict: `passed`, `failed` (a fault of the device under te
 stopped early with no failing fault). `timing`, `capture` and `unsplit` faults are warnings and do not
 fail the run. Exit code 0 is a `passed` verdict.
 
-### `benchpod seq check FILE.py::FUNCTION`
+### `benchpod sequence check FILE.py::FUNCTION`
 
 Compile the function and print its steps and parameters, or the error as `FILE:LINE:COL: message` with the fix
 (exit code 2). No pod, no connection and no login: the compiler is the pod's own, built into this program as
@@ -1682,7 +1684,7 @@ dry run; no pin moves and the pod keeps no program).
 | `--json` | `false` | Print `{"ok":true,"steps":N,"params":[...]}`, or for an error `{"ok":false,"code","line","col","message","fix"}`. |
 | `--pod`  | `false` | Ask the connected pod to compile instead of compiling here (adds `prog_bytes` to the answer and checks the pod's firmware has what the function uses). |
 
-### `benchpod seq show FILE.seq.json.gz`
+### `benchpod sequence show FILE.seq.json.gz`
 
 Print a saved run the way `seq run` printed it live: the steps table, the tasks, monitors, safe state
 and run health, the faults with their file lines, the checks and the verdict. The file is a run the

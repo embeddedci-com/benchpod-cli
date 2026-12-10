@@ -67,7 +67,7 @@ func TestSeqRunAndCheckRefuseTasksOnAPodWithoutTheFeature(t *testing.T) {
 	p := writeSeqFile(t, seqTaskFile)
 	f := &safetyFake{status: `{"features_rev":36}`}
 	useSafetyFake(t, f)
-	if err := runSeqRun(&globalFlags{}, p+"::beat", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err == nil {
+	if err := runSeqRun(&globalFlags{}, p+"::beat", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err == nil {
 		t.Fatal("run: no error")
 	} else if _, ok := err.(*updatePodError); !ok || !strings.Contains(err.Error(), "sequence_tasks") {
 		t.Fatalf("run: %v", err)
@@ -83,7 +83,7 @@ func TestSeqRunAndCheckRefuseTasksOnAPodWithoutTheFeature(t *testing.T) {
 	// revision 37 goes through
 	g := &safetyFake{status: `{"features_rev":37}`}
 	useSafetyFake(t, g)
-	if err := runSeqRun(&globalFlags{}, p+"::beat", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::beat", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.runs) != 1 {

@@ -177,7 +177,7 @@ func TestSeqRunSendsTheSafetyOptionsAndProgHash(t *testing.T) {
 	useSafetyFake(t, f)
 	p := writeSeqFile(t, seqSafetyFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{async: true, safeStateOn: "any_fault"}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{verbose: true, async: true, safeStateOn: "any_fault"}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	req := lastSafetyRun(t, f)
@@ -195,8 +195,8 @@ func TestSeqRunSendsTheSafetyOptionsAndProgHash(t *testing.T) {
 		flags seqRunFlags
 		want  any
 	}{
-		{seqRunFlags{async: true, linkTimeoutSet: true, linkTimeout: 500 * 1e6}, 500},
-		{seqRunFlags{async: true, linkTimeoutSet: true}, 0},
+		{seqRunFlags{verbose: true, async: true, linkTimeoutSet: true, linkTimeout: 500 * 1e6}, 500},
+		{seqRunFlags{verbose: true, async: true, linkTimeoutSet: true}, 0},
 	} {
 		if err := runSeqRun(&globalFlags{}, p+"::charge", d.flags, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 			t.Fatal(err)
@@ -206,21 +206,21 @@ func TestSeqRunSendsTheSafetyOptionsAndProgHash(t *testing.T) {
 		}
 	}
 	// a sync run has no heartbeat unless it is asked for (and then it is refused: nothing would feed it)
-	if err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := lastSafetyRun(t, f)["link_timeout_ms"]; ok {
 		t.Error("a sync run must not get a link timeout")
 	}
-	err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{linkTimeoutSet: true, linkTimeout: 2 * 1e9}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{verbose: true, linkTimeoutSet: true, linkTimeout: 2 * 1e9}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if _, ok := err.(*usageError); !ok || !strings.Contains(err.Error(), "--async") {
 		t.Errorf("--link-timeout without --async: %v", err)
 	}
-	err = runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{async: true, linkTimeoutSet: true, linkTimeout: 100 * 1e6}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err = runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{verbose: true, async: true, linkTimeoutSet: true, linkTimeout: 100 * 1e6}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if _, ok := err.(*usageError); !ok {
 		t.Errorf("--link-timeout 100ms: %v", err)
 	}
-	err = runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{safeStateOn: "always"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err = runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{verbose: true, safeStateOn: "always"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if _, ok := err.(*usageError); !ok {
 		t.Errorf("--safe-state-on always: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestSeqRunWithoutTheFeature(t *testing.T) {
 	f := &safetyFake{status: `{"features_rev":35}`, noHash: true}
 	useSafetyFake(t, f)
 	// the source uses safe_state, monitor and max_duration
-	err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::charge", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if _, ok := err.(*updatePodError); !ok {
 		t.Fatalf("a program with safe_state on a rev 35 pod: %v", err)
 	}
@@ -240,12 +240,12 @@ func TestSeqRunWithoutTheFeature(t *testing.T) {
 	}
 	// a plain program with --safe-state-on
 	plain := writeSeqFile(t, seqPulseFile)
-	err = runSeqRun(&globalFlags{}, plain+"::pulse", seqRunFlags{safeStateOn: "any_fault"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err = runSeqRun(&globalFlags{}, plain+"::pulse", seqRunFlags{verbose: true, safeStateOn: "any_fault"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if _, ok := err.(*updatePodError); !ok {
 		t.Fatalf("--safe-state-on on a rev 35 pod: %v", err)
 	}
 	// a plain async run on that pod sends no heartbeat (the pod would ignore it, and the SDK sends none either)
-	if err := runSeqRun(&globalFlags{}, plain+"::pulse", seqRunFlags{async: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, plain+"::pulse", seqRunFlags{verbose: true, async: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := lastSafetyRun(t, f)["link_timeout_ms"]; ok {
@@ -260,7 +260,7 @@ func TestSeqRunRecompilesOnBP0106(t *testing.T) {
 	f := &safetyFake{status: `{"features_rev":36}`, noProgramN: 1}
 	useSafetyFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if f.compiles != 2 || len(f.runs) != 2 {
@@ -272,7 +272,7 @@ func TestSeqRunRecompilesOnBP0106(t *testing.T) {
 	// it asks only once
 	g := &safetyFake{status: `{"features_rev":36}`, noProgramN: 5}
 	useSafetyFake(t, g)
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err == nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err == nil {
 		t.Fatal("a pod that keeps refusing is an error")
 	}
 	if len(g.runs) != 2 {

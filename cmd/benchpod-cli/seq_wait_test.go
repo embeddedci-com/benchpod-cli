@@ -69,20 +69,20 @@ func TestSeqStartOnFlagsAreChecked(t *testing.T) {
 		f    seqRunFlags
 		want string
 	}{
-		{"timeout alone", seqRunFlags{startTimeout: 1e9}, "give --start-on too"},
-		{"bad edge", seqRunFlags{startOn: "6:up"}, "rising, falling or edge"},
-		{"too long", seqRunFlags{startOn: "6", startTimeout: 11 * 60e9}, "1ms to 10m"},
-		{"too short", seqRunFlags{startOn: "6", startTimeout: 1000}, "1ms to 10m"},
-		{"with trigger-out", seqRunFlags{startOn: "6", triggerOut: "9"}, "--trigger-out"},
-		{"with capture", seqRunFlags{startOn: "6", capture: true}, "--capture"},
-		{"with capture-adc", seqRunFlags{startOn: "6", captureADC: "ext"}, "--capture"},
+		{"timeout alone", seqRunFlags{verbose: true, startTimeout: 1e9}, "give --start-on too"},
+		{"bad edge", seqRunFlags{verbose: true, startOn: "6:up"}, "rising, falling or edge"},
+		{"too long", seqRunFlags{verbose: true, startOn: "6", startTimeout: 11 * 60e9}, "1ms to 10m"},
+		{"too short", seqRunFlags{verbose: true, startOn: "6", startTimeout: 1000}, "1ms to 10m"},
+		{"with trigger-out", seqRunFlags{verbose: true, startOn: "6", triggerOut: "9"}, "--trigger-out"},
+		{"with capture", seqRunFlags{verbose: true, startOn: "6", capture: true}, "--capture"},
+		{"with capture-adc", seqRunFlags{verbose: true, startOn: "6", captureADC: "ext"}, "--capture"},
 	} {
 		_, err := c.f.normalized()
 		if err == nil || !strings.Contains(err.Error(), c.want) || exitCode(err) != exitUsage {
 			t.Errorf("%s: %v (exit %d), want %q", c.name, err, exitCode(err), c.want)
 		}
 	}
-	if _, err := (seqRunFlags{startOn: "TRIG:edge", startTimeout: 500e6}).normalized(); err != nil {
+	if _, err := (seqRunFlags{verbose: true, startOn: "TRIG:edge", startTimeout: 500e6}).normalized(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,7 +102,7 @@ func TestSeqStartOnIsSentAndTheResultShowsT0AndTheWait(t *testing.T) {
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqWaitFile)
 	var out, warn bytes.Buffer
-	err := runSeqRun(&globalFlags{}, p+"::handshake", seqRunFlags{startOn: "6:falling", startTimeout: 30e9}, &out, &warn, nil)
+	err := runSeqRun(&globalFlags{}, p+"::handshake", seqRunFlags{verbose: true, startOn: "6:falling", startTimeout: 30e9}, &out, &warn, nil)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -114,7 +114,7 @@ func TestSeqStartOnIsSentAndTheResultShowsT0AndTheWait(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"t0: falling edge on LA6 after waiting 3.400 ms, seen 12 us late",
-		"wait", "rising edge on LA2 at 1.204 ms, waited 1.200 ms, seen 2.5 us late", "after the edge", "done: 3 steps, 0 faults", "verdict: passed",
+		"wait", "rising edge on LA2 at 1.204 ms, waited 1.200 ms, seen 2.5 us late", "after the edge", "PASSED", "3 steps",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
@@ -130,7 +130,7 @@ func TestSeqWithoutStartOnSendsNothingAndSaysTimer(t *testing.T) {
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	run := lastRun(f)
@@ -161,7 +161,7 @@ func TestSeqStartOnAndWaitForNeedTheFeature(t *testing.T) {
 	// a program without waits and no --start-on needs nothing
 	plain := &seqFake{result: seqResult, status: `{"features_rev":29}`}
 	useSeqFake(t, plain)
-	if err := runSeqRun(&globalFlags{}, writeSeqFile(t, seqPulseFile)+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, writeSeqFile(t, seqPulseFile)+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// features revision 34 has the feature
@@ -189,7 +189,7 @@ func TestSeqStartTimeoutAndWaitTimeoutAreFaultsWithTheRightOwner(t *testing.T) {
 		useSeqFake(t, f)
 		p := writeSeqFile(t, seqWaitFile)
 		var out bytes.Buffer
-		fl := seqRunFlags{}
+		fl := seqRunFlags{verbose: true}
 		if c.name == "start" {
 			fl.startOn = "6"
 		}
@@ -198,7 +198,7 @@ func TestSeqStartTimeoutAndWaitTimeoutAreFaultsWithTheRightOwner(t *testing.T) {
 			t.Fatalf("%s: exit %d: %v", c.name, exitCode(err), err)
 		}
 		text := out.String()
-		if !strings.Contains(text, "verdict: "+c.verdict) || !strings.Contains(text, c.fault) || !strings.Contains(text, "fault:") {
+		if !strings.Contains(text, strings.ToUpper(c.verdict)) || !strings.Contains(text, c.fault) || !strings.Contains(text, "fault:") {
 			t.Errorf("%s:\n%s", c.name, text)
 		}
 		if c.name == "start" && !strings.Contains(text, "t0: rising edge on LA6: none within 1.000 s") && !strings.Contains(text, "t0: rising edge on LA6: none within 1000.000 ms") {
@@ -216,7 +216,7 @@ func TestSeqBP0113IsARefusalWordedForStartOnAndForAStep(t *testing.T) {
 		"step": -1.0, "line": 0.0, "reason": "trigger_out",
 		"detail": "start_on: trigger_out at t0 cannot run with start_on", "fix": "start without trigger_out"})}
 	useSeqFake(t, start)
-	err := runSeqRun(&globalFlags{}, p+"::handshake", seqRunFlags{startOn: "6"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::handshake", seqRunFlags{verbose: true, startOn: "6"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	want := "seq run: the pod refused: BP0113: start_on cannot wait for its edge (trigger_out): start_on: trigger_out at t0 cannot run with start_on; start without trigger_out"
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("err = %v\nwant %s", err, want)
@@ -227,7 +227,7 @@ func TestSeqBP0113IsARefusalWordedForStartOnAndForAStep(t *testing.T) {
 	step := &seqFake{runErr: tcpclient.RefusalError("", "BP0113", map[string]any{
 		"step": 1.0, "line": 8.0, "reason": "pin", "detail": "the pod drives LA2", "fix": "make the pin an input"})}
 	useSeqFake(t, step)
-	err = runSeqRun(&globalFlags{}, p+"::handshake", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err = runSeqRun(&globalFlags{}, p+"::handshake", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if err == nil || !strings.HasPrefix(err.Error(), p+":8: ") || !strings.Contains(err.Error(), "Step 1 (line 8) cannot wait for its edge (pin)") {
 		t.Fatalf("err = %v", err)
 	}
@@ -245,7 +245,7 @@ func TestSeqCaptureDefaultsIncludeTheWaitPins(t *testing.T) {
 	if got := seq.WaitChannels(src, names); len(got) != 1 || got[0] != 2 {
 		t.Fatalf("wait channels %v", got)
 	}
-	f := seqRunFlags{capture: true, captureLA: "*"}
+	f := seqRunFlags{verbose: true, capture: true, captureLA: "*"}
 	o, _, err := seqCaptureOption(&globalFlags{}, src, f, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)

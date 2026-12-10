@@ -360,7 +360,7 @@ func TestRenderAndVerdict(t *testing.T) {
 	}
 	var b strings.Builder
 	r.Render(&b, "rig.py", "benchpod-30a9f1", false)
-	for _, want := range []string{"rig.py run 3 on benchpod-30a9f1", "250 us", "1.503 ms", "2.503 ms", "fault: rig.py:9: the pin is busy (BP0031)", "check rig.py:11: FAILED: rail low", "failed: 3 steps, 1 fault"} {
+	for _, want := range []string{"rig.py run 3 on benchpod-30a9f1", "250 us", "1.503 ms", "2.503 ms", "fault: rig.py:9: the pin is busy (BP0031)", "check rig.py:11: FAILED: rail low", "FAILED", "3 steps, 1 fault"} {
 		if want == "250 us" {
 			want = "3 us"
 		}
