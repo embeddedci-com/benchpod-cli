@@ -1520,8 +1520,7 @@ the last byte). On a pod without the feature the command stops with exit code 7 
 table lists every occurrence of a step: with loops it gets an `ITER` column (`2`, or `1.0` in nested loops; `-`
 outside a loop), a `deadline` row says whether the block ran out and how long it took (`deadline ran out, waited
 5.000 ms`), a polled, UART or CAN wait is a row with the level `wait` and no pin, a step moved by the 20 us rule says
-`after a decision`, and `timeline moved N us` says how far jumps and late decisions shifted the timeline before
-that occurrence. The pod lists the first 128 occurrences and then each step's last one; past that the output says
+`after a decision`. Rows are in time order (planned time, then step index); the `hard:` and `bounded:` summary lines count runs (`11 runs of 3 steps`). The pod lists the first 128 occurrences and then each step's last one; past that the output says
 how many were `not listed` and gives each looped step's count, faults and late min / mean / max (`step 1: x 1000,
 0 faults, late 0.9 / 2.0 / 4.1 us`), and a `late decisions:` line counts the decisions that came late (the pod moves
 the timeline instead of running the next step late). A `deadline` fault (a `fault=True` block ran out) is the DUT's:

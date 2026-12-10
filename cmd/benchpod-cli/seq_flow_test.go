@@ -45,7 +45,7 @@ func TestSeqTableShowsIterationsDeadlinesWaitsAndTruncation(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"ITER", "deadline ran out, waited 5.000 ms", "UART bytes seen at 850.5 us, waited 849.5 us",
-		"after a decision", "timeline moved 35.5 us",
+		"after a decision", "bounded: 3 runs of 1 step",
 		"2 occurrences at the end did not fit the reply",
 		"900 occurrences are not listed", "step 1: x 1000, 0 faults, late 0.9 / 2.0 / 4.1 us",
 		"late decisions: 2, worst 35.5 us",
@@ -53,6 +53,13 @@ func TestSeqTableShowsIterationsDeadlinesWaitsAndTruncation(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "timeline moved 35.5") {
+		t.Errorf("anchor note is noise:\n%s", text)
+	}
+	// rows are by time: step 6 of the first body (iter 0,1,2) come before the deadline entry
+	if strings.Index(text, "10.000 ms") > strings.Index(text, "deadline ran out") {
+		t.Errorf("rows not ordered by time:\n%s", text)
 	}
 	// a run with no loops has no ITER column
 	f2 := &seqFake{result: seqWaitResult, status: `{"features_rev":35}`}
@@ -94,6 +101,28 @@ func TestSeqFlowAndSerialWaitsNeedTheFeature(t *testing.T) {
 		got := usesFlow(src)
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("usesFlow(%q) = %q, want %q", src, got, want)
+		}
+	}
+}
+
+func TestSeqRowsAreOrderedByPlannedTimeAndLatenessIsConsistent(t *testing.T) {
+	r, err := seq.ParseResult([]byte(`{"ok":true,"status":"done","checks":[],"faults":[],` +
+		`"timing":{"hard_steps":3,"bounded_steps":2},"steps":[` +
+		`{"i":8,"line":9,"cmd":"gpio","sec":"body","iter":[1],"planned_us":3000,"issued_us":3000,"late_us":0,"late_ns":100,"level":"bounded","ok":true,"ran":true},` +
+		`{"i":3,"line":5,"cmd":"gpio","sec":"body","iter":[0],"planned_us":1000,"issued_us":1000,"late_us":0,"late_ns":100,"level":"bounded","ok":true,"ran":true},` +
+		`{"i":3,"line":5,"cmd":"gpio","sec":"body","iter":[1],"planned_us":2000,"level":"hard","late_ns":30,"ok":true,"ran":true}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	r.Render(&out, "f.py", "pod", false)
+	s := out.String()
+	if !(strings.Index(s, "1.000 ms") < strings.Index(s, "2.000 ms") && strings.Index(s, "2.000 ms") < strings.Index(s, "3.000 ms")) {
+		t.Errorf("not ordered:\n%s", s)
+	}
+	for _, want := range []string{"worst lateness: 0.1 us", "bounded: 2 steps", "hard: 1 step"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("lacks %q:\n%s", want, s)
 		}
 	}
 }

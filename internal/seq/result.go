@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sort"
 	"strings"
 	"text/tabwriter"
 )
@@ -338,9 +339,6 @@ func (s Step) waitNotes() []string {
 	if s.AfterDecision {
 		notes = append(notes, "after a decision")
 	}
-	if s.AnchorUS != nil && *s.AnchorUS != 0 {
-		notes = append(notes, "timeline moved "+FormatFloatUS(*s.AnchorUS))
-	}
 	if s.IsDeadline() {
 		n := "deadline"
 		if s.Expired {
@@ -477,8 +475,8 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			head += "MEASURED\tERROR\t"
 		}
 		fmt.Fprintln(tw, head)
-		var worst int64
-		for _, s := range r.Steps {
+		var worst float64
+		for _, s := range r.ordered() {
 			planned, issued, late := us(s.PlannedUS), us(s.IssuedUS), us(s.LateUS)
 			if s.LateNS != nil && s.LateUS != nil {
 				late = fmt.Sprintf("%.1f us", float64(*s.LateNS)/1000)
@@ -509,8 +507,8 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			if s.ConflictWith != nil {
 				notes = append(notes, fmt.Sprintf("overlaps step %d", *s.ConflictWith))
 			}
-			if s.LateUS != nil && *s.LateUS > worst {
-				worst = *s.LateUS
+			if l, ok := s.lateUSFloat(); ok && l > worst {
+				worst = l
 			}
 			if r.Capture != nil {
 				if w := widthNote(s.WidthUS); w != "" {
@@ -523,7 +521,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", "))
 		}
 		tw.Flush()
-		fmt.Fprintf(w, "worst lateness: %s\n", FormatUS(worst))
+		fmt.Fprintf(w, "worst lateness: %s\n", FormatFloatUS(worst))
 		r.renderTruncated(w)
 	}
 	r.renderTiming(w)
@@ -577,6 +575,81 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	}
 }
 
+// lateUSFloat is the step's lateness in microseconds, from late_ns when the pod gave it.
+func (s Step) lateUSFloat() (float64, bool) {
+	if s.LateNS != nil {
+		return float64(*s.LateNS) / 1000, true
+	}
+	if s.LateUS != nil {
+		return float64(*s.LateUS), true
+	}
+	return 0, false
+}
+
+// ordered is the steps by time: section (setup, body, finally), then planned time, then step index. The pod
+// lists them in the order they finished; an entry with no planned time (a deadline block) stays behind the
+// entry before it.
+func (r *Result) ordered() []Step {
+	type keyed struct {
+		s       Step
+		sec     int
+		planned int64
+		pos     int
+	}
+	rank := map[string]int{"setup": 0, "body": 1, "finally": 2}
+	ks := make([]keyed, len(r.Steps))
+	var prev int64
+	for i, s := range r.Steps {
+		pl := prev
+		if s.PlannedUS != nil {
+			pl = *s.PlannedUS
+		}
+		ks[i] = keyed{s, rank[s.Sec], pl, i}
+		if i+1 < len(r.Steps) && r.Steps[i+1].Sec != s.Sec {
+			prev = 0
+		} else {
+			prev = pl
+		}
+	}
+	sort.SliceStable(ks, func(a, b int) bool {
+		if ks[a].sec != ks[b].sec {
+			return ks[a].sec < ks[b].sec
+		}
+		if ks[a].planned != ks[b].planned {
+			return ks[a].planned < ks[b].planned
+		}
+		if ks[a].s.I != ks[b].s.I {
+			return ks[a].s.I < ks[b].s.I
+		}
+		return ks[a].pos < ks[b].pos
+	})
+	out := make([]Step, len(ks))
+	for i, k := range ks {
+		out[i] = k.s
+	}
+	return out
+}
+
+// levelCount is how many listed occurrences ran at a level and how many different steps they were.
+func (r *Result) levelCount(level string) (runs, steps int) {
+	seen := map[int]bool{}
+	for _, s := range r.Steps {
+		if s.Level == level && !s.IsWait() && !s.IsDeadline() {
+			runs++
+			seen[s.I] = true
+		}
+	}
+	return runs, len(seen)
+}
+
+// countText is "3 steps" or, when loops ran steps more than once, "11 runs of 3 steps".
+func countText(runs, steps int) string {
+	if runs == steps {
+		return fmt.Sprintf("%d %s", steps, plural(steps, "step", "steps"))
+	}
+	return fmt.Sprintf("%d %s of %d %s", runs, plural(runs, "run", "runs"), steps, plural(steps, "step", "steps"))
+}
+
 // hasIterations says some step ran inside a loop (the table gets an ITER column).
 func (r *Result) hasIterations() bool {
 	for _, s := range r.Steps {
@@ -623,7 +696,11 @@ func plural(n int, one, many string) string {
 // trigger_out pulse and the mark_steps pin. Nothing for a pod that reports none.
 func (r *Result) renderTiming(w io.Writer) {
 	if t := r.Timing; t != nil && t.HardSteps > 0 {
-		line := fmt.Sprintf("hard: %d %s, worst late %s", t.HardSteps, plural(t.HardSteps, "step", "steps"), r.worstHardLate())
+		runs, steps := r.levelCount("hard")
+		if runs == 0 {
+			runs, steps = t.HardSteps, t.HardSteps
+		}
+		line := fmt.Sprintf("hard: %s, worst late %s", countText(runs, steps), r.worstHardLate())
 		if f := t.FPGA; f != nil {
 			line += fmt.Sprintf(", %.1f ppm", f.PPM)
 		} else {
@@ -632,8 +709,12 @@ func (r *Result) renderTiming(w io.Writer) {
 		fmt.Fprintln(w, line)
 	}
 	if t := r.Timing; t != nil && t.BoundedSteps > 0 {
-		fmt.Fprintf(w, "bounded: %d %s, worst late %.1f us (step %d), interrupts off up to %.1f us\n",
-			t.BoundedSteps, plural(t.BoundedSteps, "step", "steps"), t.MaxLateUS, t.MaxLateStep, float64(t.MaxMaskedNS)/1000)
+		runs, steps := r.levelCount("bounded")
+		if runs == 0 {
+			runs, steps = t.BoundedSteps, t.BoundedSteps
+		}
+		fmt.Fprintf(w, "bounded: %s, worst late %.1f us (step %d), interrupts off up to %.1f us\n",
+			countText(runs, steps), t.MaxLateUS, t.MaxLateStep, float64(t.MaxMaskedNS)/1000)
 	}
 	if t := r.Timing; t != nil && t.LateDecisions > 0 {
 		fmt.Fprintf(w, "late decisions: %d, worst %s (the timeline moved instead of running a step late)\n", t.LateDecisions, FormatFloatUS(t.LateDecisionMaxUS))
