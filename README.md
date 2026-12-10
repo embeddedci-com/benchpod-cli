@@ -1511,6 +1511,22 @@ runs from it. The first line of the output says what t0 was (`t0: rising edge on
 nothing in the body ran. `--start-on` cannot be combined with `--trigger-out` or `--capture` (BP0113; `bp.wait_for`
 works with `--capture`). With `--capture` the default channels include the pins the waits watch.
 
+**Control flow and serial waits** (pod firmware with the `sequence_flow` feature, features revision 35). A
+sequence can use `if`/`elif`/`else`, `for i in range(...)` (at most 10000 iterations in all), `while` inside
+`with deadline(T, fault=True):`, `break`, `continue` and variables, a polled `bp.wait_for(condition, timeout=,
+every=)` and the serial waits `bp.uart.wait_for(b"OK", timeout=)` and `bp.can.wait_for(id, timeout=)`: the steps after a
+UART or CAN wait come 60 us after the pod saw the bytes or the frame (a UART match is seen within about 0.35 ms of
+the last byte). On a pod without the feature the command stops with exit code 7 before anything is sent. The
+table lists every occurrence of a step: with loops it gets an `ITER` column (`2`, or `1.0` in nested loops; `-`
+outside a loop), a `deadline` row says whether the block ran out and how long it took (`deadline ran out, waited
+5.000 ms`), a polled, UART or CAN wait is a row with the level `wait` and no pin, a step moved by the 20 us rule says
+`after a decision`. Rows are in time order (planned time, then step index); the `hard:` and `bounded:` summary lines count runs (`11 runs of 3 steps`). The pod lists the first 128 occurrences and then each step's last one; past that the output says
+how many were `not listed` and gives each looped step's count, faults and late min / mean / max (`step 1: x 1000,
+0 faults, late 0.9 / 2.0 / 4.1 us`), and a `late decisions:` line counts the decisions that came late (the pod moves
+the timeline instead of running the next step late). A `deadline` fault (a `fault=True` block ran out) is the DUT's:
+verdict `failed`. In `--json` the steps carry `iter`, `anchor_us`, `after_decision` and `expired`, and the result
+`steps_cut`, `steps_truncated` (`dropped`, `per_step`) and `timing.late_decisions`.
+
 `Ctrl-C` aborts the run: the pod stops the body, runs the `finally` block and the result is printed.
 A second `Ctrl-C` stops waiting. The global `--timeout` is how long the pod lets the run take
 (default 60 s, at most 600 s).

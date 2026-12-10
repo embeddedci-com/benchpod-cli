@@ -439,6 +439,42 @@ func requireSeqWait(c seq.Commander, limit time.Duration, what string) error {
 	return nil
 }
 
+// flowRe finds the control flow and serial waits that need sequence_flow (features revision 35): if, for, while at the
+// start of a line, a deadline block, break and continue, and the UART and CAN waits.
+var flowRe = regexp.MustCompile(`(?m)^\s*(if|for|while|break|continue)\b|\bwith\s+deadline\(|\buart\.wait_for\(|\bcan\.wait_for\(`)
+
+// usesFlow names the first construct of src that needs sequence_flow, "" when none.
+func usesFlow(text string) string {
+	m := flowRe.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	switch {
+	case m[1] != "":
+		return "`" + m[1] + "`"
+	case strings.Contains(m[0], "deadline"):
+		return "`with deadline(...)`"
+	case strings.Contains(m[0], "uart"):
+		return "`bp.uart.wait_for`"
+	}
+	return "`bp.can.wait_for`"
+}
+
+// requireSeqFlow refuses ahead when the pod's features table has no sequence_flow: a pod without it would
+// compile the program and refuse the control flow itself. A status that cannot be read is not a reason to stop.
+func requireSeqFlow(c seq.Commander, limit time.Duration, what string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	if ok, err := features.Has(raw, "sequence_flow"); err == nil && !ok {
+		return &updatePodError{msg: what + " needs pod firmware with control flow and serial waits in sequences (sequence_flow): update the pod with `benchpod flash-self`, or write the sequence without it"}
+	}
+	return nil
+}
+
 // requireSeqTiming refuses ahead when the pod's features table has no sequence_timing: a pod
 // without it would run the program and ignore the timing options. A status that cannot be read is
 // not a reason to stop: the run reports its own refusal.
@@ -510,6 +546,11 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 			what = "--start-on"
 		}
 		if err := requireSeqWait(c, g.effectiveTimeout(seqCompileTimeout), what); err != nil {
+			return err
+		}
+	}
+	if what := usesFlow(src.Text); what != "" {
+		if err := requireSeqFlow(c, g.effectiveTimeout(seqCompileTimeout), what); err != nil {
 			return err
 		}
 	}
