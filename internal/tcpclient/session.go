@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -26,7 +27,8 @@ type Session struct {
 
 	mu     sync.Mutex
 	broken error
-	addr   string // the Client's address, for refusals (PodError.Addr)
+	addr   string  // the Client's address, for refusals (PodError.Addr)
+	client *Client // dials again after a lost connection, for a command with a request id
 }
 
 // Open dials the pod and returns a Session. The caller must Close it.
@@ -49,16 +51,49 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	return &Session{conn: conn, reader: bufio.NewReader(conn), addr: addr}, nil
+	return &Session{conn: conn, reader: bufio.NewReader(conn), addr: addr, client: c}, nil
 }
 
 // Command sends req and reads its one reply line, like Client.Command, on the
 // session's connection. ctx bounds this round trip only.
 func (s *Session) Command(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+	req = withRequestID(s.addr, req)
+	return Resending(ctx, req, s.commandOnce, s.addr)
+}
+
+// reconnect replaces a connection lost mid-command with a new one (for a command with a request id,
+// which the pod runs once however often it arrives).
+func (s *Session) reconnect(ctx context.Context) error {
+	if s.client == nil {
+		return s.broken
+	}
+	budget := s.client.DialTimeout
+	if budget <= 0 {
+		budget = DefaultDialTimeout
+	}
+	conn, err := s.client.dial(ctx, budget)
+	if err != nil {
+		return err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	_ = s.conn.Close()
+	s.conn, s.reader, s.broken = conn, bufio.NewReader(conn), nil
+	return nil
+}
+
+func (s *Session) commandOnce(ctx context.Context, req map[string]any) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.broken != nil {
-		return nil, fmt.Errorf("connection unusable after an earlier error: %w", s.broken)
+		if _, withID := req["req_id"]; withID && IsConnectionLost(s.broken) {
+			if err := s.reconnect(ctx); err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, fmt.Errorf("connection unusable after an earlier error: %w", s.broken)
+		}
 	}
 
 	deadline := time.Time{}
@@ -74,18 +109,21 @@ func (s *Session) Command(ctx context.Context, req map[string]any) (json.RawMess
 	}
 	line = append(line, '\n')
 	if _, err := s.conn.Write(line); err != nil {
-		s.broken = sessionErr(ctx, err)
+		s.broken = sessionLost(ctx, err)
 		return nil, fmt.Errorf("send request: %w", s.broken)
 	}
 	r, err := readReply(s.reader)
 	if err != nil {
-		s.broken = sessionErr(ctx, err)
+		s.broken = sessionLost(ctx, err)
 		return nil, s.broken
 	}
 	switch r.Status {
 	case "ok":
 		if err := checkReply(req, r.Data); err != nil {
 			return nil, err
+		}
+		if IsStatus(req) {
+			NoteStatus(s.addr, r.Data)
 		}
 		return r.Data, nil
 	case "error":
@@ -142,6 +180,15 @@ func (s *Session) Chunks(ctx context.Context, req map[string]any) ([]json.RawMes
 			return out, nil
 		}
 	}
+}
+
+// sessionLost is sessionErr, marked as a lost connection unless the caller's context ended.
+func sessionLost(ctx context.Context, err error) error {
+	e := sessionErr(ctx, err)
+	if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) || IsConnectionLost(e) {
+		return e
+	}
+	return lost(e)
 }
 
 // sessionErr is readErr plus the case where the socket deadline (set from ctx)

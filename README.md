@@ -1460,6 +1460,16 @@ The function is found by name at any indentation. A decorator line above it (`@o
 `@on_pod(...)`) is skipped. The pod's line numbers are the file's. Pin names (`"READY"`) come
 from the pod's default wiring profile, or the one `--wiring-profile` names.
 
+#### Connection drops
+
+On a pod with request ids (firmware feature `request_ids`, features revision 38) every command that changes
+something carries a fresh `req_id`. When the connection drops before the reply (a TCP reset, a USB network
+hiccup, embeddedci.com failing on the way), the CLI sends the same line again with the same id, up to three
+times: the pod runs it once and answers the repeat. A `seq run` is then read back by its run id, as if nothing
+had happened; an error stays the same error. This covers `seq run`, `spi-flash` and every other command on the
+LAN, the USB network and embeddedci.com. A pod without the feature gets no id and no resend: a command lost
+mid-way fails with the connection error, and you check the pod before running it again.
+
 ### `benchpod seq run FILE.py::FUNCTION`
 
 Compile the function on the pod and run it. It prints a table with one row per step (the file line,

@@ -308,6 +308,7 @@ func (c *Client) probeOn(ctx context.Context, conn net.Conn, reader *bufio.Reade
 	var verdict error
 	switch r.Status {
 	case "ok":
+		NoteStatus(c.Addr, r.Data)
 		if err := checkReply(statusReq, r.Data); err != nil {
 			verdict = err
 		} else {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/serverapi"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 )
@@ -34,6 +35,9 @@ type Client struct {
 	ByName bool
 
 	probed bool // the pod's API level was checked (probeAPI)
+	// hasIDs: the pod announced request ids (status features_rev 38): its commands carry a req_id and a
+	// command lost on the way is sent again with the same one.
+	hasIDs bool
 }
 
 // probeAPI reads the pod's status once before its first other command and stops on an API
@@ -153,6 +157,12 @@ func orgSelector(org serverapi.Organization) string {
 // *tcpclient.PodError, exactly like over the LAN; a failure on the way (offline, lease, timeout,
 // role) as an *Error.
 func (c *Client) Command(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+	req = tcpclient.WithRequestID(c.hasIDs, req)
+	return tcpclient.Resending(ctx, req, c.commandOnce, c.Name)
+}
+
+// commandOnce is one round trip through embeddedci.com.
+func (c *Client) commandOnce(ctx context.Context, req map[string]any) (json.RawMessage, error) {
 	timeout := time.Duration(0)
 	if dl, ok := ctx.Deadline(); ok {
 		// Leave the HTTP round trip a moment, so the server's answer arrives before ctx expires.
@@ -177,7 +187,7 @@ func (c *Client) Command(ctx context.Context, req map[string]any) (json.RawMessa
 		resp, err = c.API.DeviceCommand(ctx, c.Credential, c.DeviceID, req, timeout)
 	}
 	if err != nil {
-		return nil, c.Explain(ctx, err)
+		return nil, c.lostOnTheWay(ctx, c.Explain(ctx, err))
 	}
 	if strings.TrimSpace(resp.Status) == "error" {
 		msg := strings.TrimSpace(resp.Error)
@@ -186,12 +196,33 @@ func (c *Client) Command(ctx context.Context, req map[string]any) (json.RawMessa
 		}
 		return nil, tcpclient.RefusalError(msg, resp.Code, resp.Args)
 	}
-	if tcpclient.IsStatus(req) && !tcpclient.AnyPodAPIAllowed() {
-		if err := tcpclient.CheckPodAPI(resp.Data); err != nil {
-			return nil, err
+	if tcpclient.IsStatus(req) {
+		if has, err := features.Has(resp.Data, "request_ids"); err == nil {
+			c.hasIDs = has
+		}
+		if !tcpclient.AnyPodAPIAllowed() {
+			if err := tcpclient.CheckPodAPI(resp.Data); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return resp.Data, nil
+}
+
+// lostOnTheWay marks a failure of the connection to embeddedci.com, or a gateway error between it and the
+// pod, as a lost connection (a command with a request id is then sent again); any other error as it is.
+func (c *Client) lostOnTheWay(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		if e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout {
+			return tcpclient.MarkConnectionLost(err)
+		}
+		return err
+	}
+	return tcpclient.MarkConnectionLost(err)
 }
 
 // Explain turns a failed call about this pod into an error that says what happened: an *Error for
