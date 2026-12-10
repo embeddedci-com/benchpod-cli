@@ -82,6 +82,7 @@ func codedFakeError(msg string) (string, map[string]any, bool) {
 func (p *fakeSensorPod) handle(req map[string]any) (any, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	delete(req, "req_id") // a pod with request ids gets one on every write; these tests compare the command
 	p.requests = append(p.requests, req)
 	if p.reply != nil {
 		if d, msg := p.reply(req); d != nil || msg != "" {

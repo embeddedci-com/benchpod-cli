@@ -280,3 +280,58 @@ func TestCloudPodAPILevels(t *testing.T) {
 		t.Fatalf("probe: err = %v, sent %v", err, f.command)
 	}
 }
+
+// A pod with request ids: a command lost on the way (a gateway error) is sent again with the same id, and the
+// pod's repeat reply becomes the normal result.
+func TestACommandLostOnTheWayIsSentAgainWithTheSameID(t *testing.T) {
+	var ids []string
+	n := 0
+	f := &fakeServer{}
+	f.reply = func(w http.ResponseWriter) {
+		id, _ := f.command["req_id"].(string)
+		ids = append(ids, id)
+		n++
+		if n == 1 {
+			jsonError(w, http.StatusBadGateway, "bad gateway", "")
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok","data":{"repeat":true,"state":"done","ok":true,"run_id":0}}`))
+	}
+	api := f.start(t)
+	c, err := Resolve(context.Background(), api, "ApiKey eci_test", "bench-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.hasIDs = true
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	data, err := c.Command(ctx, map[string]any{"cmd": "gpio", "pin": 1})
+	if err != nil || string(data) != "null" {
+		t.Fatalf("%s %v", data, err)
+	}
+	if len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
+		t.Errorf("ids %v", ids)
+	}
+}
+
+func TestACloudPodWithoutRequestIDsSendsNoIDAndNoResend(t *testing.T) {
+	f := &fakeServer{}
+	calls := 0
+	f.reply = func(w http.ResponseWriter) {
+		calls++
+		if _, has := f.command["req_id"]; has {
+			t.Error("req_id sent to a pod without the feature")
+		}
+		jsonError(w, http.StatusBadGateway, "bad gateway", "")
+	}
+	api := f.start(t)
+	c, _ := Resolve(context.Background(), api, "ApiKey eci_test", "bench-b")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := c.Command(ctx, map[string]any{"cmd": "gpio", "pin": 1}); err == nil {
+		t.Fatal("want an error")
+	}
+	if calls != 1 {
+		t.Errorf("sent %d times", calls)
+	}
+}

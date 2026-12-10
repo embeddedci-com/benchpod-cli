@@ -90,6 +90,12 @@ type reply struct {
 // an error carrying the firmware's message. It is used by commands whose result
 // fits in a single packet (ping, status, generate, la).
 func (c *Client) Command(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+	req = withRequestID(c.Addr, req)
+	return Resending(ctx, req, c.commandOnce, c.Addr)
+}
+
+// commandOnce is one round trip of Command on a connection of its own.
+func (c *Client) commandOnce(ctx context.Context, req map[string]any) (json.RawMessage, error) {
 	conn, reader, err := c.dialAndSend(ctx, req)
 	if err != nil {
 		return nil, err
@@ -105,6 +111,9 @@ func (c *Client) Command(ctx context.Context, req map[string]any) (json.RawMessa
 	case "ok":
 		if err := checkReply(req, r.Data); err != nil {
 			return nil, err
+		}
+		if IsStatus(req) {
+			NoteStatus(c.Addr, r.Data)
 		}
 		return r.Data, nil
 	case "error":
@@ -257,7 +266,7 @@ func (c *Client) dialAndSend(ctx context.Context, req map[string]any) (net.Conn,
 	line = append(line, '\n')
 	if _, err := conn.Write(line); err != nil {
 		conn.Close()
-		return nil, nil, fmt.Errorf("send request: %w", err)
+		return nil, nil, lost(fmt.Errorf("send request: %w", err))
 	}
 
 	return conn, reader, nil
@@ -344,9 +353,9 @@ func readReply(reader *bufio.Reader) (*reply, error) {
 		// EOF (with or without a partial, newline-less line buffered) means the pod
 		// closed before sending a complete response line.
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("pod closed connection without a complete response")
+			return nil, lost(errors.New("pod closed connection without a complete response"))
 		}
-		return nil, fmt.Errorf("read response: %w", err)
+		return nil, lost(fmt.Errorf("read response: %w", err))
 	}
 	var r reply
 	if err := json.Unmarshal(line, &r); err != nil {
