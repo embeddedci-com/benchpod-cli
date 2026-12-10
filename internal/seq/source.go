@@ -56,25 +56,47 @@ func Extract(src, fn string) (*Source, error) {
 	}
 	end := start + 1
 	// a signature can span lines: read to the closing parenthesis before looking at indentation
-	depth := parenDepth(lines[start], 0)
-	for depth > 0 && end < len(lines) {
-		depth = parenDepth(lines[end], depth)
+	var st scanState
+	st.scan(lines[start])
+	for st.open() && end < len(lines) {
+		st.scan(lines[end])
 		end++
 	}
 	last := end - 1
+	body := map[int]bool{} // column 0 comment lines inside the body, sent as empty lines
 	for ; end < len(lines); end++ {
 		l := lines[end]
-		if strings.TrimSpace(l) == "" {
+		if st.open() {
+			// inside a bracket or a triple-quoted string: the line belongs to the statement, wherever it starts
+			st.scan(l)
+			last = end
 			continue
 		}
-		if !strings.HasPrefix(l, indent) || len(l) == len(indent) || l[len(indent)] != ' ' && l[len(indent)] != '\t' {
+		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		indented := strings.HasPrefix(l, indent) && len(l) > len(indent) && (l[len(indent)] == ' ' || l[len(indent)] == '\t')
+		if strings.HasPrefix(t, "#") {
+			// a comment does not end the function whatever its column; one after the last statement is not part of it
+			if !indented {
+				body[end] = true
+			}
+			continue
+		}
+		if !indented {
 			break
 		}
+		st.scan(l)
 		last = end
 	}
 	var b strings.Builder
-	for _, l := range lines[start : last+1] {
-		b.WriteString(strings.TrimPrefix(l, indent))
+	for i := start; i <= last; i++ {
+		if body[i] {
+			b.WriteByte('\n')
+			continue
+		}
+		b.WriteString(strings.TrimPrefix(lines[i], indent))
 		b.WriteByte('\n')
 	}
 	text := strings.TrimRight(b.String(), " \t\n") + "\n"
@@ -84,12 +106,28 @@ func Extract(src, fn string) (*Source, error) {
 	return &Source{Text: text, LineOffset: start}, nil
 }
 
-// parenDepth is the bracket depth after line, starting from depth; strings and comments are skipped.
-func parenDepth(line string, depth int) int {
+// scanState follows brackets and triple-quoted strings from one line to the next, so a line at column 0
+// inside either is not mistaken for the end of the function.
+type scanState struct {
+	depth  int
+	triple string // """ or ''' while inside such a string
+}
+
+func (s *scanState) open() bool { return s.depth > 0 || s.triple != "" }
+
+// scan reads one line. Single-line strings and comments are skipped.
+func (s *scanState) scan(line string) {
 	var q byte
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		switch {
+		case s.triple != "":
+			if c == '\\' {
+				i++
+			} else if strings.HasPrefix(line[i:], s.triple) {
+				s.triple = ""
+				i += 2
+			}
 		case q != 0:
 			if c == '\\' {
 				i++
@@ -97,16 +135,20 @@ func parenDepth(line string, depth int) int {
 				q = 0
 			}
 		case c == '"' || c == '\'':
-			q = c
+			if strings.HasPrefix(line[i:], strings.Repeat(string(c), 3)) {
+				s.triple = strings.Repeat(string(c), 3)
+				i += 2
+			} else {
+				q = c
+			}
 		case c == '#':
-			return depth
+			return
 		case c == '(' || c == '[' || c == '{':
-			depth++
+			s.depth++
 		case c == ')' || c == ']' || c == '}':
-			depth--
+			s.depth--
 		}
 	}
-	return depth
 }
 
 var anyDefRe = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/errcatalog"
 	"github.com/embeddedci-com/benchpod-cli/internal/sensors"
@@ -183,6 +184,9 @@ type Outcome struct {
 	Result      *Result
 	Raw         json.RawMessage // the result JSON as the pod sent it
 	Interrupted bool            // the run was aborted by Interrupt
+	// RanToEnd: Interrupt was delivered but the pod finished the run on its own (firmware that does not
+	// stop a synchronous run when its connection closes; an --async run can always be stopped).
+	RanToEnd bool
 }
 
 const (
@@ -250,7 +254,72 @@ type runReply struct {
 	Status string `json:"status"`
 	Total  int    `json:"total"`
 	Offset int    `json:"offset"`
-	Data   string `json:"data"`
+	// Data is the JSON string of a result slice, undecoded: the pod cuts the text at a byte count, so a
+	// slice can end inside a character, and Go's decoder would turn those bytes into U+FFFD (3 bytes).
+	Data json.RawMessage `json:"data"`
+}
+
+// dataBytes is the slice's text exactly as the pod cut it.
+func (r *runReply) dataBytes() ([]byte, error) {
+	if len(r.Data) == 0 || string(r.Data) == "null" {
+		return nil, nil
+	}
+	return unquoteBytes(r.Data)
+}
+
+// unquoteBytes reads a JSON string literal into bytes without checking them for UTF-8: bytes of a
+// character the pod cut in two are kept as they are, so the next slice completes them.
+func unquoteBytes(raw []byte) ([]byte, error) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return nil, fmt.Errorf("the result slice is not a string: %.40s", raw)
+	}
+	in := raw[1 : len(raw)-1]
+	out := make([]byte, 0, len(in))
+	for i := 0; i < len(in); i++ {
+		c := in[i]
+		if c != '\\' {
+			out = append(out, c)
+			continue
+		}
+		i++
+		if i >= len(in) {
+			return nil, errors.New("the result slice ends in a backslash")
+		}
+		switch in[i] {
+		case '"', '\\', '/':
+			out = append(out, in[i])
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'u':
+			if i+4 >= len(in) {
+				return nil, errors.New("the result slice has a short \\u escape")
+			}
+			n, err := strconv.ParseUint(string(in[i+1:i+5]), 16, 32)
+			if err != nil {
+				return nil, fmt.Errorf("the result slice has a bad \\u escape: %w", err)
+			}
+			i += 4
+			r := rune(n)
+			if r >= 0xD800 && r < 0xDC00 && i+6 < len(in) && in[i+1] == '\\' && in[i+2] == 'u' {
+				if lo, err := strconv.ParseUint(string(in[i+3:i+7]), 16, 32); err == nil && lo >= 0xDC00 && lo < 0xE000 {
+					r = 0x10000 + (r-0xD800)<<10 + (rune(lo) - 0xDC00)
+					i += 6
+				}
+			}
+			out = utf8.AppendRune(out, r)
+		default:
+			return nil, fmt.Errorf("the result slice has a bad escape \\%c", in[i])
+		}
+	}
+	return out, nil
 }
 
 func decode(m map[string]json.RawMessage, into any) error {
@@ -388,7 +457,11 @@ func (r *runner) collect(ctx context.Context, runID uint64, first *runReply, int
 		if first.Offset != 0 {
 			return nil, fmt.Errorf("the first result slice starts at byte %d, not 0", first.Offset)
 		}
-		buf, total = []byte(first.Data), first.Total
+		b, err := first.dataBytes()
+		if err != nil {
+			return nil, err
+		}
+		buf, total = b, first.Total
 	}
 	for total < 0 || len(buf) < total {
 		m, err := call(ctx, r.c, map[string]any{"op": "result", "run_id": runID, "offset": len(buf)})
@@ -402,10 +475,14 @@ func (r *runner) collect(ctx context.Context, runID uint64, first *runReply, int
 		if s.Offset != len(buf) {
 			return nil, fmt.Errorf("result slice at byte %d, wanted %d", s.Offset, len(buf))
 		}
-		if s.Data == "" && s.Total > len(buf) {
+		data, err := s.dataBytes()
+		if err != nil {
+			return nil, err
+		}
+		if len(data) == 0 && s.Total > len(buf) {
 			return nil, fmt.Errorf("the pod sent an empty slice at byte %d of %d", len(buf), s.Total)
 		}
-		buf = append(buf, s.Data...)
+		buf = append(buf, data...)
 		total = s.Total
 	}
 	if len(buf) != total {
@@ -415,7 +492,10 @@ func (r *runner) collect(ctx context.Context, runID uint64, first *runReply, int
 	if err != nil {
 		return nil, err
 	}
-	return &Outcome{Result: res, Raw: buf, Interrupted: interrupted}, nil
+	// Only a result the pod marks aborted was stopped: a sync run on firmware without link-loss handling
+	// goes on to its end after the connection is gone, and its result says done (or failed).
+	stopped := interrupted && res.Status == "aborted"
+	return &Outcome{Result: res, Raw: buf, Interrupted: stopped, RanToEnd: interrupted && !stopped}, nil
 }
 
 // Location is where in the source a pod refusal points.
