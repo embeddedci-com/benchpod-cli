@@ -577,12 +577,18 @@ func us(p *int64) string {
 // Render prints the run for a person: the steps table, faults, checks, the value, a verdict.
 // file names the source in fault lines; where names the pod.
 func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
+	r.RenderV(w, file, where, interrupted, true)
+}
+
+// RenderV is Render with the executor's diagnostics (the t0 line, the timing summary, the truncation note) only
+// when verbose: the default output is the table, the faults and one closing line.
+func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose bool) {
 	fmt.Fprintf(w, "%s run %d on %s\n", file, r.RunID, where)
-	if line := r.t0Line(); line != "" {
+	if line := r.t0Line(); line != "" && verbose {
 		fmt.Fprintln(w, line)
 	}
 	if len(r.Steps) > 0 {
-		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
+		var rows [][]string
 		flow := r.hasIterations()
 		tasked := r.hasTasks()
 		head := "  LINE\tSECTION\t" + taskHead(tasked) + "COMMAND\t"
@@ -593,7 +599,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 		if r.Capture != nil {
 			head += "MEASURED\tERROR\t"
 		}
-		fmt.Fprintln(tw, head)
+		rows = append(rows, strings.Split(strings.TrimSuffix(head, "\t"), "\t"))
 		var worst float64
 		for _, s := range r.ordered() {
 			planned, issued, late := us(s.PlannedUS), us(s.IssuedUS), us(s.LateUS)
@@ -636,18 +642,27 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 				if w := widthNote(s.WidthUS); w != "" {
 					notes = append(notes, w)
 				}
-				fmt.Fprintf(tw, "  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
-					usF(s.MeasuredUS, false), usF(s.ErrorUS, true), strings.Join(notes, ", "))
+				rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
+					usF(s.MeasuredUS, false), usF(s.ErrorUS, true), strings.Join(notes, ", ")), "\t"))
 				continue
 			}
-			fmt.Fprintf(tw, "  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\n", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", "))
+			rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", ")), "\t"))
+		}
+		rightAlign(rows, "PLANNED", "ISSUED", "LATE", "MEASURED", "ERROR")
+		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
+		for _, row := range rows {
+			fmt.Fprintln(tw, strings.Join(row, "\t"))
 		}
 		tw.Flush()
-		fmt.Fprintf(w, "worst lateness: %s\n", FormatFloatUS(worst))
-		r.renderTruncated(w)
+		if verbose {
+			fmt.Fprintf(w, "worst lateness: %s\n", FormatFloatUS(worst))
+			r.renderTruncated(w)
+		}
 	}
 	r.renderTasks(w)
-	r.renderTiming(w)
+	if verbose {
+		r.renderTiming(w)
+	}
 	r.renderSafety(w)
 	r.renderCapture(w)
 	warnings := 0
@@ -665,7 +680,11 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 			label = "warning"
 			warnings++
 		}
-		fmt.Fprintf(w, "%s: %s%s%s [%s, step %d%s]\n", label, loc, f.Message, code, dash(f.Cat), f.Step, r.faultTask(f))
+		step := ""
+		if f.Step >= 0 {
+			step = fmt.Sprintf(", step %d", f.Step)
+		}
+		fmt.Fprintf(w, "%s: %s%s%s [%s%s%s]\n", label, loc, PodWords(f.Message), code, dash(f.Cat), step, r.faultTask(f))
 	}
 	for _, c := range r.Checks {
 		state := "ok"
@@ -681,22 +700,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 	if interrupted {
 		extra = " (interrupted: the pod aborted the run and ran its finally block)"
 	}
-	warned := ""
-	if warnings > 0 {
-		warned = fmt.Sprintf(", %d %s", warnings, plural(warnings, "warning", "warnings"))
-	}
-	summary := r.Status
-	if r.Passed() {
-		summary = "done"
-	} else if summary == "done" {
-		summary = "failed"
-	}
-	fmt.Fprintf(w, "%s: %d steps, %d faults%s%s\n", summary, len(r.Steps), r.failures(), warned, extra)
-	if v, reason := r.Verdict(); reason != "" {
-		fmt.Fprintf(w, "verdict: %s (%s)\n", v, reason)
-	} else {
-		fmt.Fprintf(w, "verdict: %s\n", v)
-	}
+	fmt.Fprintln(w, r.closingLine(file, where, warnings, extra))
 }
 
 // lateUSFloat is the step's lateness in microseconds, from late_ns when the pod gave it.
@@ -947,4 +951,68 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// rightAlign pads the cells of the named columns on the left, so times line up on their last digit.
+func rightAlign(rows [][]string, names ...string) {
+	if len(rows) == 0 {
+		return
+	}
+	for ci, h := range rows[0] {
+		match := false
+		for _, n := range names {
+			if strings.TrimSpace(h) == n {
+				match = true
+			}
+		}
+		if !match {
+			continue
+		}
+		width := 0
+		for _, row := range rows {
+			if ci < len(row) && len(row[ci]) > width {
+				width = len(row[ci])
+			}
+		}
+		for _, row := range rows {
+			if ci < len(row) {
+				row[ci] = strings.Repeat(" ", width-len(row[ci])) + row[ci]
+			}
+		}
+	}
+}
+
+// closingLine is the one last line: the verdict, what ran and what went wrong, for example
+//
+//	PASSED  pulse.py::pulse on benchpod-30a9f1 (run 7): 4 steps, 1 warning, worst late 3.2 us (#1)
+//	FAILED  pulse.py::pulse on benchpod-30a9f1 (run 7): 2 steps, 1 fault; bus: NACK
+func (r *Result) closingLine(file, where string, warnings int, extra string) string {
+	v, reason := r.Verdict()
+	word := strings.ToUpper(v)
+	if v == "error" {
+		word = "ERROR"
+	}
+	var parts []string
+	parts = append(parts, fmt.Sprintf("%d %s", len(r.Steps), plural(len(r.Steps), "step", "steps")))
+	if n := r.failures(); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", n, plural(n, "fault", "faults")))
+	}
+	if warnings > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", warnings, plural(warnings, "warning", "warnings")))
+	}
+	var worst float64
+	worstStep := -1
+	for i, s := range r.ordered() {
+		if l, ok := s.lateUSFloat(); ok && l > worst {
+			worst, worstStep = l, i
+		}
+	}
+	if worstStep >= 0 {
+		parts = append(parts, fmt.Sprintf("worst late %s (#%d)", FormatFloatUS(worst), r.ordered()[worstStep].I))
+	}
+	line := fmt.Sprintf("%-8s%s on %s (run %d): %s", word, file, where, r.RunID, strings.Join(parts, ", "))
+	if reason != "" {
+		line += "; " + reason
+	}
+	return line + extra
 }

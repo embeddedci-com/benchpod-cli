@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestSeqRunHuman(t *testing.T) {
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
 	var out, warn bytes.Buffer
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{args: []string{"width=2ms"}}, &out, &warn, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, args: []string{"width=2ms"}}, &out, &warn, nil)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -118,7 +119,7 @@ func TestSeqRunHuman(t *testing.T) {
 	if args["width"] != 0.002 || run["wiring"] != nil || run["timeout_s"] != nil {
 		t.Fatalf("%v", run)
 	}
-	for _, want := range []string{"on benchpod-30a9f1", "LINE", "gpio", "1.000 ms", "1.004 ms", "done: 2 steps, 0 faults"} {
+	for _, want := range []string{"on benchpod-30a9f1", "LINE", "gpio", "1.000 ms", "1.004 ms", "PASSED", "2 steps"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
 		}
@@ -130,10 +131,20 @@ func TestSeqRunJSONIsRawResult(t *testing.T) {
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out.String()) != seqResult {
+	// the pod's result unchanged, plus the verdict and the schema number
+	var got, want map[string]any
+	if json.Unmarshal(out.Bytes(), &got) != nil || json.Unmarshal([]byte(seqResult), &want) != nil {
+		t.Fatalf("%s", out.String())
+	}
+	if got["verdict"] != "passed" || got["schema"] != 1.0 {
+		t.Fatalf("the json always has the verdict and the schema: %s", out.String())
+	}
+	delete(got, "verdict")
+	delete(got, "schema")
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s", out.String())
 	}
 }
@@ -144,12 +155,12 @@ func TestSeqRunFailedExitsOne(t *testing.T) {
 	useSeqFake(t, &seqFake{result: failed})
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil)
 	var quiet *silentExit
 	if err == nil || !asSilent(err, &quiet) || quiet.code != exitError {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.Contains(out.String(), "failed: 2 steps, 1 faults") || !strings.Contains(out.String(), ":8: busy (BP0031)") {
+	if !strings.Contains(out.String(), "FAILED") || !strings.Contains(out.String(), "2 steps, 1 fault") || !strings.Contains(out.String(), ":8: busy (BP0031)") {
 		t.Fatalf("%s", out.String())
 	}
 }
@@ -169,7 +180,7 @@ func TestSeqCompileErrorIsFileLineAndUsageExit(t *testing.T) {
 	p := writeSeqFile(t, seqPulseFile)
 	for _, run := range []func() error{
 		func() error {
-			return runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+			return runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 		},
 		func() error { return runSeqCheck(&globalFlags{}, p+"::pulse", false, &bytes.Buffer{}) },
 	} {
@@ -236,7 +247,7 @@ func TestSeqUsageErrors(t *testing.T) {
 			t.Errorf("%s: exit %d: %v", target, exitCode(err), err)
 		}
 	}
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{args: []string{"oops"}}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, args: []string{"oops"}}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitUsage {
 		t.Errorf("bad --arg: %v", err)
 	}
@@ -245,7 +256,7 @@ func TestSeqUsageErrors(t *testing.T) {
 func TestSeqBusyIsExitBusy(t *testing.T) {
 	useSeqFake(t, &seqFake{compileErr: tcpclient.RefusalError("", "BP0105", nil)})
 	p := writeSeqFile(t, seqPulseFile)
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitBusy || !strings.Contains(err.Error(), "BP0105") {
 		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
@@ -273,7 +284,7 @@ func TestSeqWiringNames(t *testing.T) {
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
 	g := &globalFlags{wiringProfile: "bench", timeout: 5e9}
-	if err := runSeqRun(g, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(g, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	run := f.reqs[len(f.reqs)-1]
@@ -308,7 +319,7 @@ func TestSeqRunShowsTheLevelColumnAndTheTimingSummary(t *testing.T) {
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
 	// a timing fault is a warning: the run is done and the command exits 0
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -318,7 +329,7 @@ func TestSeqRunShowsTheLevelColumnAndTheTimingSummary(t *testing.T) {
 		"trigger_out: LA9 pulse reached the pin -0.4 us from t0, in step 0's write",
 		"mark_steps: LA10 toggled",
 		"warning: ", ":6: step 1 ran 3.2 us late; its bound is 2 us [timing, step 1]",
-		"done: 4 steps, 0 faults, 1 warning",
+		"PASSED", "4 steps, 1 warning",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
@@ -335,7 +346,7 @@ func TestSeqRunLevelColumnOfAnOlderPod(t *testing.T) {
 	useSeqFake(t, &seqFake{result: seqResult})
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "LEVEL") || strings.Contains(out.String(), "bounded:") || strings.Contains(out.String(), "warning") {
@@ -347,7 +358,7 @@ func TestSeqRunSendsTheTimingOptions(t *testing.T) {
 	f := &seqFake{result: seqTimingResult, status: `{"features_rev":31}`}
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
-	flags := seqRunFlags{require: "bounded", triggerOut: "9", markSteps: "SCOPE", allowOverlap: true}
+	flags := seqRunFlags{verbose: true, require: "bounded", triggerOut: "9", markSteps: "SCOPE", allowOverlap: true}
 	if err := runSeqRun(&globalFlags{}, p+"::pulse", flags, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +374,7 @@ func TestSeqRunSendsTheTimingOptions(t *testing.T) {
 	// without the flags none of the fields is sent, and the pod is not asked for its status
 	f2 := &seqFake{result: seqResult}
 	useSeqFake(t, f2)
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range f2.reqs {
@@ -393,7 +404,7 @@ func TestSeqTimingOptionsNeedTheFeature(t *testing.T) {
 	f := &seqFake{result: seqResult, status: `{"features_rev":30}`}
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{require: "bounded"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, require: "bounded"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitUpdatePod || !strings.Contains(err.Error(), "sequence_timing") {
 		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
@@ -404,7 +415,7 @@ func TestSeqTimingOptionsNeedTheFeature(t *testing.T) {
 	}
 	// a status the CLI cannot read is not a reason to stop: the run reports its own refusal
 	useSeqFake(t, &seqFake{result: seqResult})
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{require: "bounded"}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, require: "bounded"}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -422,7 +433,7 @@ func TestSeqScheduleConflictAndLevelRefusalAreSourceErrorsAtTheLine(t *testing.T
 			p + ":8: Step 2 (line 8) would run best_effort, the program requires bounded: adc_read is not split (BP0111)\n  fix: use a command that runs bounded, or run without --require"},
 	} {
 		useSeqFake(t, &seqFake{runErr: tcpclient.RefusalError("", c.code, c.args)})
-		err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+		err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 		if err == nil || err.Error() != c.want {
 			t.Fatalf("%s: err = %v\nwant %s", c.code, err, c.want)
 		}
@@ -479,7 +490,7 @@ func TestSeqRunCaptureMeasuresSteps(t *testing.T) {
 	p := writeSeqFile(t, seqPulseFile)
 	save := filepath.Join(t.TempDir(), "run.vcd")
 	var out, warn bytes.Buffer
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{capture: true, save: save}, &out, &warn, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, capture: true, save: save}, &out, &warn, nil)
 	if err != nil {
 		t.Fatalf("%v\n%s%s", err, out.String(), warn.String())
 	}
@@ -493,7 +504,7 @@ func TestSeqRunCaptureMeasuresSteps(t *testing.T) {
 	if string(cap) != `{"la":["LA6"]}` {
 		t.Fatalf("capture option %s", cap)
 	}
-	for _, want := range []string{"LEVEL", "MEASURED", "ERROR", "+0.50 us", "1000.50 us", "capture: 2000 LA samples at 1 MS/s", "verdict: passed"} {
+	for _, want := range []string{"LEVEL", "MEASURED", "ERROR", "+0.50 us", "1000.50 us", "capture: 2000 LA samples at 1 MS/s", "PASSED"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
 		}
@@ -511,7 +522,7 @@ func TestSeqRunCaptureJSONHasMeasured(t *testing.T) {
 	useSeqCapFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{capture: true, jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, capture: true, jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
@@ -534,7 +545,7 @@ func TestSeqRunCaptureNeedsFirmware(t *testing.T) {
 	useSeqCapFake(t, &seqCapFake{seqFake: &seqFake{result: seqResult}})
 	p := writeSeqFile(t, seqPulseFile)
 	var out, warn bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{capture: true}, &out, &warn, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, capture: true}, &out, &warn, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(warn.String(), "sequence_capture") || strings.Contains(out.String(), "MEASURED") {
@@ -548,7 +559,7 @@ func TestSeqCaptureOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureLA: "1,ready", captureADC: "cal1", captureRate: 6e6}, io.Discard)
+	o, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{verbose: true, captureLA: "1,ready", captureADC: "cal1", captureRate: 6e6}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,26 +567,26 @@ func TestSeqCaptureOptions(t *testing.T) {
 	if string(b) != `{"adc":{"source":"cal1"},"la":["LA1","LA6"],"rate_hz":6000000}` {
 		t.Fatal(string(b))
 	}
-	if _, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureADC: "bogus"}, io.Discard); err == nil {
+	if _, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{verbose: true, captureADC: "bogus"}, io.Discard); err == nil {
 		t.Fatal("bad adc source accepted")
 	}
-	if _, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureLA: "99"}, io.Discard); err == nil {
+	if _, _, err := seqCaptureOption(&globalFlags{}, src, seqRunFlags{verbose: true, captureLA: "99"}, io.Discard); err == nil {
 		t.Fatal("bad channel accepted")
 	}
 	// ADC only: no LA channels
-	o, _, _ = seqCaptureOption(&globalFlags{}, src, seqRunFlags{captureADC: "ext"}, io.Discard)
+	o, _, _ = seqCaptureOption(&globalFlags{}, src, seqRunFlags{verbose: true, captureADC: "ext"}, io.Discard)
 	if len(o.LA) != 0 {
 		t.Fatalf("%+v", o)
 	}
 }
 
 func TestSeqRunTarget(t *testing.T) {
-	f := &seqRunFlags{captureLA: "*"}
+	f := &seqRunFlags{verbose: true, captureLA: "*"}
 	tgt, err := seqRunTarget(f, []string{"1,2", "a.py::fn"})
 	if err != nil || tgt != "a.py::fn" || f.captureLA != "1,2" || !f.capture {
 		t.Fatalf("%v %v %+v", tgt, err, f)
 	}
-	if _, err := seqRunTarget(&seqRunFlags{}, []string{"a.py::fn", "b.py::fn"}); err == nil {
+	if _, err := seqRunTarget(&seqRunFlags{verbose: true}, []string{"a.py::fn", "b.py::fn"}); err == nil {
 		t.Fatal("two targets")
 	}
 }
@@ -590,11 +601,11 @@ func TestSeqRunShowsHardStepsAndTheFPGASummary(t *testing.T) {
 	useSeqFake(t, &seqFake{result: seqHardResult})
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
-	for _, want := range []string{"hard", "30 ns", "-40 ns", "hard: 2 steps, worst late 40 ns, 39.2 ppm", "done: 2 steps, 0 faults"} {
+	for _, want := range []string{"hard", "30 ns", "-40 ns", "hard: 2 steps, worst late 40 ns, 39.2 ppm", "PASSED", "2 steps"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
 		}
@@ -615,13 +626,13 @@ func TestSeqRunFailsOnABrokenHardGuarantee(t *testing.T) {
 	useSeqFake(t, &seqFake{result: seqBrokenResult})
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitError {
 		t.Fatalf("exit %d: %v\n%s", exitCode(err), err, out.String())
 	}
 	text := out.String()
 	for _, want := range []string{"fault: ", "[timing, step 0]", "guarantee broken", "ran bounded",
-		"failed: 2 steps, 2 faults", "verdict: error (timing: hard step 0 landed 120 ns off its plan",
+		"ERROR", "2 steps, 2 faults", "timing: hard step 0 landed 120 ns off its plan",
 		"hard: 2 steps, worst late 120 ns, FPGA clock not synced"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
@@ -638,7 +649,7 @@ func TestSeqJSONKeepsTheHardFields(t *testing.T) {
 	useSeqFake(t, &seqFake{result: seqHardResult})
 	p := writeSeqFile(t, seqPulseFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, jsonOut: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`"fpga_ts":720`, `"hard_steps":2`, `"fpga":{"clk_hz":24000000`, `"level":"hard"`} {
@@ -652,7 +663,7 @@ func TestSeqRequireHardIsSentAndNeedsTheFeature(t *testing.T) {
 	f := &seqFake{result: seqHardResult, status: `{"features_rev":33}`}
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqPulseFile)
-	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{require: "hard"}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, require: "hard"}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	var run map[string]any
@@ -666,7 +677,7 @@ func TestSeqRequireHardIsSentAndNeedsTheFeature(t *testing.T) {
 	}
 	old := &seqFake{result: seqHardResult, status: `{"features_rev":32}`}
 	useSeqFake(t, old)
-	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{require: "hard"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true, require: "hard"}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitUpdatePod || !strings.Contains(err.Error(), "sequence_hard") {
 		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
@@ -681,11 +692,87 @@ func TestSeqTimeoutOverTheLongestRunIsRefused(t *testing.T) {
 	f := &seqFake{result: seqFlowResult}
 	useSeqFake(t, f)
 	p := writeSeqFile(t, "def f(bp):\n    bp.gpio(1).high()\n")
-	err := runSeqRun(&globalFlags{timeout: 601 * time.Second}, p+"::f", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{timeout: 601 * time.Second}, p+"::f", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "600s") && !strings.Contains(err.Error(), "10m0s") {
 		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
 	if len(f.reqs) != 0 {
 		t.Fatalf("something was sent: %v", f.reqs)
+	}
+}
+
+func TestSeqCheckOfflineNeedsNoPod(t *testing.T) {
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	// no useSeqFake: nothing may connect
+	if err := runSeqCheckOn(&globalFlags{}, p+"::pulse", false, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "pulse") || !strings.Contains(out.String(), "compiles (") || !strings.Contains(out.String(), "width") {
+		t.Fatalf("%s", out.String())
+	}
+	bad := writeSeqFile(t, "def f(bp):\n    time.sleep(1)\n")
+	err := runSeqCheckOn(&globalFlags{}, bad+"::f", false, false, &bytes.Buffer{})
+	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), bad+":2:") {
+		t.Fatalf("a source error is FILE:LINE:COL with the usage exit: %v", err)
+	}
+}
+
+func TestSeqCheckTranslatesTheSDKWords(t *testing.T) {
+	p := writeSeqFile(t, "def f(bp):\n    with prepare():\n        bp.power_on('3v3')\n    with task(name=\"hb\"):\n        bp.gpio(3).high()\n    assert 1 < 2, \"ok\"\n")
+	if err := runSeqCheckOn(&globalFlags{}, p+"::f", false, false, &bytes.Buffer{}); err != nil {
+		t.Fatalf("prepare, a waiting task and assert compile: %v", err)
+	}
+}
+
+func TestSeqVerdictExitCodes(t *testing.T) {
+	mk := func(raw string) *seq.Result {
+		r, err := seq.ParseResult([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, c := range []struct {
+		raw  string
+		want int
+	}{
+		{`{"status":"done","steps":[],"faults":[],"checks":[]}`, 0},
+		{`{"status":"failed","steps":[],"faults":[{"cat":"bus","step":0,"line":3,"message":"NACK"}],"checks":[]}`, exitError},
+		{`{"status":"failed","steps":[],"faults":[{"cat":"connection","step":-1,"line":0,"message":"link lost"}],"checks":[]}`, exitBenchError},
+		{`{"status":"aborted","steps":[],"faults":[],"checks":[]}`, exitInconclusive},
+	} {
+		got := 0
+		if err := seqVerdictExit(mk(c.raw)); err != nil {
+			got = err.(*silentExit).code
+		}
+		if got != c.want {
+			t.Errorf("%s: exit %d, want %d", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestSeqRunDefaultOutputHasOneClosingLineAndNoDiagnostics(t *testing.T) {
+	useSeqFake(t, &seqFake{result: seqResult})
+	p := writeSeqFile(t, seqPulseFile)
+	var out bytes.Buffer
+	if err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.TrimRight(out.String(), "\n")
+	last := text[strings.LastIndex(text, "\n")+1:]
+	if !strings.HasPrefix(last, "PASSED  ") || !strings.Contains(last, "(run 7): 2 steps, worst late") {
+		t.Fatalf("closing line: %q", last)
+	}
+	if strings.Contains(text, "worst lateness:") || strings.Contains(text, "verdict:") {
+		t.Fatalf("diagnostics belong behind -v:\n%s", text)
+	}
+}
+
+func TestSeqIsAnAliasOfSequence(t *testing.T) {
+	root := newRootCmd()
+	c, _, err := root.Find([]string{"seq", "check"})
+	if err != nil || c.Name() != "check" || c.Parent().Name() != "sequence" {
+		t.Fatalf("seq must reach sequence check: %v %v", c, err)
 	}
 }

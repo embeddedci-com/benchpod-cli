@@ -1,13 +1,13 @@
 tests/test_charger.py run 41 on a saved run (firmware 4.0.12)
 t0: timer
-  LINE  SECTION  TASK       COMMAND    LEVEL        PLANNED    ISSUED     LATE     
-  4     setup    body       power_on   -            0 us       12 us      12 us    
-  11    body     heartbeat  gpio       hard         0 us       2 us       40 ns    
-  14    body     body       gpio       bounded      0 us       44 us      43.9 us  
-  13    body     heartbeat  gpio       hard         2.000 ms   2.001 ms   60 ns    
-  16    body     body       gpio       bounded      40.044 ms  40.047 ms  2.9 us   waited for step 3 of task 1
-  17    body     body       gpio.read  best_effort  40.044 ms  40.100 ms  56 us    
-  19    finally  body       power_off  -            0 us       9 us       9 us     
+  LINE  SECTION  TASK       COMMAND    LEVEL          PLANNED     ISSUED     LATE
+  4     setup    body       power_on   -                 0 us      12 us    12 us  
+  11    body     heartbeat  gpio       hard              0 us       2 us    40 ns  
+  14    body     body       gpio       bounded           0 us      44 us  43.9 us  
+  13    body     heartbeat  gpio       hard          2.000 ms   2.001 ms    60 ns  
+  16    body     body       gpio       bounded      40.044 ms  40.047 ms   2.9 us  waited for step 3 of task 1
+  17    body     body       gpio.read  best_effort  40.044 ms  40.100 ms    56 us  
+  19    finally  body       power_off  -                 0 us       9 us     9 us  
 worst lateness: 56 us
 tasks:
   TASK  NAME       LINE  START  END       OUTCOME  
@@ -27,5 +27,4 @@ run health: 1 miss (max_misses 3), pod load 4.5 %
 fault: tests/test_charger.py:9: monitor estop: ESTOP read 1, expected 0 [monitor, step 4]
 warning: tests/test_charger.py:17: step started 56 us after its plan (bound 50 us) [timing, step 5]
 check tests/test_charger.py:17: FAILED: DONE is high after the charge
-failed: 7 steps, 1 faults, 1 warning
-verdict: failed (monitor: monitor estop: ESTOP read 1, expected 0)
+FAILED  tests/test_charger.py on a saved run (firmware 4.0.12) (run 41): 7 steps, 1 fault, 1 warning, worst late 56 us (#5); monitor: monitor estop: ESTOP read 1, expected 0

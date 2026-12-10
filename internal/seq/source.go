@@ -100,11 +100,27 @@ func Extract(src, fn string) (*Source, error) {
 		b.WriteByte('\n')
 	}
 	text := strings.TrimRight(b.String(), " \t\n") + "\n"
+	text, err := Translate(text)
+	if err != nil {
+		if we, ok := err.(*WordError); ok {
+			return nil, &SourceWordError{WordError: we, LineOffset: start}
+		}
+		return nil, err
+	}
 	if len(text) > MaxSourceBytes {
 		return nil, fmt.Errorf("%s is %d bytes: the pod takes at most %d; split it into shorter sequences", fn, len(text), MaxSourceBytes)
 	}
 	return &Source{Text: text, LineOffset: start}, nil
 }
+
+// SourceWordError is a WordError with the def's position in the file, so the message can say FILE:LINE:COL.
+type SourceWordError struct {
+	*WordError
+	LineOffset int
+}
+
+// FileLine is the line in the file.
+func (e *SourceWordError) FileLine() int { return e.Line + e.LineOffset }
 
 // scanState follows brackets and triple-quoted strings from one line to the next, so a line at column 0
 // inside either is not mistaken for the end of the function.

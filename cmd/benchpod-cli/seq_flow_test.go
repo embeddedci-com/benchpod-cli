@@ -39,7 +39,7 @@ func TestSeqTableShowsIterationsDeadlinesWaitsAndTruncation(t *testing.T) {
 	useSeqFake(t, f)
 	p := writeSeqFile(t, seqFlowFile)
 	var out bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, p+"::ramp", seqRunFlags{}, &out, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, p+"::ramp", seqRunFlags{verbose: true}, &out, &bytes.Buffer{}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -65,7 +65,7 @@ func TestSeqTableShowsIterationsDeadlinesWaitsAndTruncation(t *testing.T) {
 	f2 := &seqFake{result: seqWaitResult, status: `{"features_rev":35}`}
 	useSeqFake(t, f2)
 	var out2 bytes.Buffer
-	if err := runSeqRun(&globalFlags{}, writeSeqFile(t, seqWaitFile)+"::handshake", seqRunFlags{}, &out2, &bytes.Buffer{}, nil); err != nil {
+	if err := runSeqRun(&globalFlags{}, writeSeqFile(t, seqWaitFile)+"::handshake", seqRunFlags{verbose: true}, &out2, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out2.String(), "ITER") {
@@ -87,7 +87,7 @@ func TestSeqDeadlineFaultFailsTheRunAsTheDUT(t *testing.T) {
 func TestSeqFlowAndSerialWaitsNeedTheFeature(t *testing.T) {
 	f := &seqFake{result: seqFlowResult, status: `{"features_rev":34}`}
 	useSeqFake(t, f)
-	err := runSeqRun(&globalFlags{}, writeSeqFile(t, seqFlowFile)+"::ramp", seqRunFlags{}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	err := runSeqRun(&globalFlags{}, writeSeqFile(t, seqFlowFile)+"::ramp", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 	if exitCode(err) != exitUpdatePod || !strings.Contains(err.Error(), "sequence_flow") || !strings.Contains(err.Error(), "for") {
 		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
