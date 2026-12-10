@@ -22,6 +22,9 @@ import (
 // ResolveRepeat turns that back into what the reply would have been. A pod without the feature
 // gets no id and no resend: a lost command is reported (it may have run).
 
+// ErrUnacknowledged is in the error of a command with a request id that no attempt got an answer to.
+var ErrUnacknowledged = errors.New("unacknowledged")
+
 // MaxResends is how often a command with a request id is sent again after a lost connection.
 const MaxResends = 3
 
@@ -174,6 +177,11 @@ func Resending(ctx context.Context, req map[string]any, send Sender, addr string
 				case <-time.After(resendPause[attempt]):
 				}
 				continue
+			}
+			if withID && IsConnectionLost(err) && attempt >= MaxResends {
+				// no attempt was answered (no reply, no repeat record): the pod may never have got it
+				return nil, lost(fmt.Errorf("%v: no answer after %d tries (request id %v); it is unknown whether the pod got the command: %w",
+					req["cmd"], attempt+1, req["req_id"], ErrUnacknowledged))
 			}
 			return nil, err
 		}

@@ -3,6 +3,7 @@ package tcpclient
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -246,7 +247,8 @@ func TestResendsAreBounded(t *testing.T) {
 	}
 	p := newIDPod(t, 38, map[string]map[int]string{"gpio": drops})
 	c := idClient(t, p)
-	if _, err := c.Command(testContext(t), map[string]any{"cmd": "gpio"}); err == nil || !IsConnectionLost(err) {
+	_, err := c.Command(testContext(t), map[string]any{"cmd": "gpio"})
+	if err == nil || !IsConnectionLost(err) || !errors.Is(err, ErrUnacknowledged) || !strings.Contains(err.Error(), "unknown whether the pod got the command") {
 		t.Fatalf("err %v", err)
 	}
 	if n := len(p.ids("gpio")); n != 1+MaxResends || len(p.executed) != 0 {
