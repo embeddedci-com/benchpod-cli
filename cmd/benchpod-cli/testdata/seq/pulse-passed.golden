@@ -1,0 +1,13 @@
+tests/test_charger.py run 42 on a saved run (firmware 4.0.12)
+t0: timer
+  LINE  SECTION  COMMAND   LEVEL  PLANNED   ISSUED    LATE   
+  3     body     gpio      hard   0 us      3 us      50 ns  
+  4     body     gpio      hard   1.000 ms  1.004 ms  40 ns  
+  5     body     wait_for  wait   1.000 ms  1.005 ms  -      rising edge on LA4 at 3.002 ms, waited 2.001 ms
+worst lateness: 0.1 us
+hard: 2 steps, worst late 50 ns, 3.2 ppm
+hard lead: at least 40.0 us from reaching a step to its edge (step 1)
+check tests/test_charger.py:8: ok: READY high after the ack
+value: 1
+done: 3 steps, 0 faults
+verdict: passed

@@ -1453,6 +1453,7 @@ def pulse(bp, width=1 * ms):
 ```bash
 benchpod seq check pulse.py::pulse
 benchpod seq run pulse.py::pulse --arg width=1ms
+benchpod seq show seq/1-pulse.seq.json.gz     # a run the Python SDK saved; works offline
 ```
 
 The function is found by name at any indentation. A decorator line above it (`@on_pod`,
@@ -1663,6 +1664,27 @@ runs and no pin moves, but it needs a pod connection.
 | Flag     | Default | Purpose |
 |----------|---------|---------|
 | `--json` | `false` | Print `{"ok":true,"steps":N,"prog_bytes":N,"params":[...]}`, or for an error `{"ok":false,"code","line","col","message","fix"}`. |
+
+### `benchpod seq show FILE.seq.json.gz`
+
+Print a saved run the way `seq run` printed it live: the steps table, the tasks, monitors, safe state
+and run health, the faults with their file lines, the checks and the verdict. The file is a run the
+Python SDK saved (`SequenceResult.save()`, or the `seq/<n>-<name>.seq.json.gz` files a pytest run
+folder keeps; plain `.json` of the same document works too). It reads the file only: no pod, no
+connection and no login, so it works on a laptop with nothing attached. Fault lines name the source
+file the program came from, as the SDK saved it.
+
+Times follow `seq run`: microseconds since the start of the section. A run with a capture (measured
+steps) also gets the MEASURED and ERROR columns. The verdict line is the default policy's verdict
+for the saved result; when the file records another one (a project that turned a fault into a
+warning), a `recorded verdict:` line follows it. A retried run says how many earlier attempts the
+file holds. The exit code is 0 for any readable file, whatever the run's verdict.
+
+| Flag     | Default | Purpose |
+|----------|---------|---------|
+| `--json` | `false` | Print the saved document (decompressed) as JSON, unchanged. |
+
+For an HTML report of a whole pytest session, see the Python SDK's `--benchpod-html` option.
 
 ### `benchpod sensor`
 

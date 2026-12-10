@@ -45,9 +45,9 @@ func newSeqCmd(g *globalFlags) *cobra.Command {
 		Long: "A sequence is a Python function (a small subset of Python) that the pod compiles and runs on\n" +
 			"its own clock, so the gaps between steps are set by the pod and not by the network.\n" +
 			"`benchpod seq check` compiles one without running it; `benchpod seq run` runs it and prints\n" +
-			"when each step was planned and when it started.",
+			"when each step was planned and when it started; `benchpod seq show` prints a saved run.",
 	}
-	cmd.AddCommand(newSeqRunCmd(g), newSeqCheckCmd(g))
+	cmd.AddCommand(newSeqRunCmd(g), newSeqCheckCmd(g), newSeqShowCmd(g))
 	return cmd
 }
 
