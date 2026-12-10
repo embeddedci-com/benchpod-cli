@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/embeddedci-com/benchpod-cli/internal/cloudpod"
 	"github.com/embeddedci-com/benchpod-cli/internal/errcatalog"
 	"github.com/embeddedci-com/benchpod-cli/internal/features"
 	"github.com/embeddedci-com/benchpod-cli/internal/seq"
@@ -60,6 +61,10 @@ type seqRunFlags struct {
 	allowOverlap bool
 	startOn      string        // --start-on PIN[:EDGE]: t0 is that edge on the pin
 	startTimeout time.Duration // --start-timeout: how long to wait for it (0: the pod's default, 10 s)
+	safeStateOn  string        // --safe-state-on emergency|any_fault
+	linkTimeout  time.Duration // --link-timeout: the heartbeat of an async run (0 off; unset: 2 s LAN/USB, 10 s cloud)
+
+	linkTimeoutSet bool // --link-timeout was given
 
 	capture     bool   // --capture: record the pins during the run
 	captureLA   string // --capture=LIST: the channels (numbers, laN or wiring names); "" the ones the program drives
@@ -104,6 +109,15 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 			"external edge: the pod prepares and arms the run, then waits for it for --start-timeout (default 10 s),\n" +
 			"and a missing edge is a start_timeout fault with nothing run. It cannot be combined with --trigger-out or\n" +
 			"--capture (BP0113). Both need pod firmware with sequence_wait.\n\n" +
+			"Safety (pod firmware with sequence_safety): a sequence can hold a `with safe_state():` block that runs\n" +
+			"on an emergency before finally, `monitor(...)` conditions the pod checks while the body runs, and\n" +
+			"`max_duration=` limits on outputs. The result then shows monitors, safe_state, link and max_duration\n" +
+			"sections. By default only a monitor with on_fail=\"safe_state\", the connection, abort, timeout and\n" +
+			"max_duration run the safe state; --safe-state-on any_fault runs it for every fault that stops the body.\n" +
+			"An --async run also has a heartbeat: the pod trips (safe_state, then finally) when no command arrives\n" +
+			"on the run's connection for --link-timeout (200ms to 10m, 0 turns it off; default 2s over LAN and USB,\n" +
+			"10s over embeddedci.com). A closed connection always trips. A run without --async sends no commands\n" +
+			"while it runs, so it has no heartbeat.\n\n" +
 			"Exit codes: 0 the run is done with no fault, 1 it failed or was aborted, 2 the\n" +
 			"source does not compile or the program is refused at its line (the error is printed as\n" +
 			"FILE:LINE:COL: message with the fix; BP0110 and BP0111 are of this kind), and\n" +
@@ -125,6 +139,7 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 				return err
 			}
 			f.capture = f.capture || f.captureADC != ""
+			f.linkTimeoutSet = cmd.Flags().Changed("link-timeout")
 			if !f.capture && (f.save != "" || f.captureRate > 0) {
 				return usageErrorf("--save and --capture-rate need --capture or --capture-adc")
 			}
@@ -147,6 +162,8 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&f.allowOverlap, "allow-overlap", false, "run steps that collide on one resource and mark them, instead of refusing the run")
 	cmd.Flags().StringVar(&f.startOn, "start-on", "", "start the run on an edge: PIN or PIN:EDGE (6, LA6:falling, TRIG:edge; EDGE is rising, falling or edge)")
 	cmd.Flags().DurationVar(&f.startTimeout, "start-timeout", 0, "how long --start-on waits for its edge, e.g. 500ms or 30s (default 10s, at most 10m)")
+	cmd.Flags().StringVar(&f.safeStateOn, "safe-state-on", "", "which faults run the sequence's safe_state block: emergency (default) or any_fault")
+	cmd.Flags().DurationVar(&f.linkTimeout, "link-timeout", 0, "an --async run's heartbeat: the pod runs safe_state when no command arrives for this long, e.g. 2s; 0 is off (default 2s LAN/USB, 10s cloud)")
 	cmd.Flags().StringVar(&f.captureLA, "capture", "", "record the pins during the run and show when each step really happened; =LIST names the LA channels (1,2,READY), default the pins the program drives")
 	cmd.Flags().Lookup("capture").NoOptDefVal = "*"
 	cmd.Flags().StringVar(&f.captureADC, "capture-adc", "", "also record the ADC from this source: ext, cal1, cal2 or current_in")
@@ -401,6 +418,19 @@ var seqPinPattern = regexp.MustCompile(`^[0-9]+$`)
 
 // normalized checks the timing flags: --require takes bounded or hard, a pin is an LA channel number, LA<n> or a wiring name.
 func (f seqRunFlags) normalized() (seqRunFlags, error) {
+	switch f.safeStateOn {
+	case "", "emergency", "any_fault":
+	default:
+		return f, usageErrorf("--safe-state-on takes emergency or any_fault, not %q", f.safeStateOn)
+	}
+	if f.linkTimeoutSet {
+		switch {
+		case f.linkTimeout < 0 || (f.linkTimeout > 0 && f.linkTimeout < 200*time.Millisecond) || f.linkTimeout > 10*time.Minute:
+			return f, usageErrorf("--link-timeout is 200ms to 10m, or 0 for off, not %s", f.linkTimeout)
+		case f.linkTimeout > 0 && !f.async:
+			return f, usageErrorf("--link-timeout is the heartbeat of an --async run: a run without --async sends no commands while it runs, so the pod would trip it; add --async")
+		}
+	}
 	switch f.require {
 	case "", "bounded", "hard":
 	default:
@@ -508,6 +538,40 @@ func requireSeqTiming(c seq.Commander, limit time.Duration, require string) erro
 	return nil
 }
 
+// safetyRe finds what needs sequence_safety (features revision 36) in a program: a safe_state block, a monitor
+// and a max_duration limit.
+var safetyRe = regexp.MustCompile(`\bwith\s+safe_state\(|\bmonitor\(|\bmax_duration\s*=`)
+
+// usesSafety names the first construct of src that needs sequence_safety, "" when none.
+func usesSafety(text string) string {
+	m := safetyRe.FindString(text)
+	switch {
+	case m == "":
+		return ""
+	case strings.Contains(m, "safe_state"):
+		return "`with safe_state():`"
+	case strings.Contains(m, "monitor"):
+		return "`monitor(...)`"
+	}
+	return "`max_duration=`"
+}
+
+// podHasSafety reads the pod's features table: has is whether it has sequence_safety, known false when the
+// status cannot be read (the caller then stays with what the pod answers itself).
+func podHasSafety(c seq.Commander, limit time.Duration) (has, known bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return false, false
+	}
+	ok, err := features.Has(raw, "sequence_safety")
+	if err != nil {
+		return false, false
+	}
+	return ok, true
+}
+
 // seqMaxRunTimeout is the longest body the pod runs (timeout_s up to 600; a larger value is ignored and 60 s is used).
 const seqMaxRunTimeout = 600 * time.Second
 
@@ -573,13 +637,53 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 			return err
 		}
 	}
+	// The safety options. A pod without sequence_safety refuses what needs it, or would ignore an option: say so
+	// first (exit 7). The heartbeat of an async run is on by default when the pod has the feature.
+	what := usesSafety(src.Text)
+	if f.safeStateOn != "" {
+		opts.SafeStateOn = f.safeStateOn
+	}
+	if f.linkTimeoutSet {
+		ms := int(f.linkTimeout / time.Millisecond)
+		opts.LinkTimeoutMS = &ms
+	}
+	if what == "" && opts.HasSafety() {
+		what = "--safe-state-on and --link-timeout"
+	}
+	hasSafety, known := false, false
+	if what != "" || f.async {
+		hasSafety, known = podHasSafety(c, g.effectiveTimeout(seqCompileTimeout))
+	}
+	if what != "" && known && !hasSafety {
+		return &updatePodError{msg: what + " needs pod firmware with sequence safety (sequence_safety, features revision 36): update the pod with `benchpod flash-self`, or run without it"}
+	}
+	if f.async && !f.linkTimeoutSet && hasSafety {
+		ms := seq.LinkTimeoutLocalMS
+		if _, cloud := c.(*cloudpod.Client); cloud {
+			ms = seq.LinkTimeoutCloudMS
+		}
+		opts.LinkTimeoutMS = &ms
+	}
 	cctx, cancel := context.WithTimeout(context.Background(), seqCompileTimeout)
-	_, err = seq.Compile(cctx, c, src, false)
+	info, err := seq.Compile(cctx, c, src, false)
 	cancel()
 	if err != nil {
 		return seqErr("seq run", file, err)
 	}
+	opts.ProgHash = info.ProgHash
 	res, err := seq.Run(context.Background(), c, opts)
+	if err != nil && opts.ProgHash != "" && isNoProgram(err) {
+		// The pod holds one program for every client: the web app, an MCP session or another connection compiled
+		// another one since this compile. Compile again and run it once more.
+		cctx, cancel := context.WithTimeout(context.Background(), seqCompileTimeout)
+		info, cerr := seq.Compile(cctx, c, src, false)
+		cancel()
+		if cerr != nil {
+			return seqErr("seq run", file, cerr)
+		}
+		opts.ProgHash = info.ProgHash
+		res, err = seq.Run(context.Background(), c, opts)
+	}
 	if err != nil {
 		return seqErr("seq run", file, err)
 	}
@@ -598,6 +702,12 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		return &silentExit{code: exitError}
 	}
 	return nil
+}
+
+// isNoProgram says the pod refused the run with BP0106: the program it holds is not the one named by prog_hash.
+func isNoProgram(err error) bool {
+	pe, ok := tcpclient.AsPodError(err)
+	return ok && strings.EqualFold(strings.TrimSpace(pe.Code), "BP0106")
 }
 
 // seqCaptureOption turns the capture flags into the run option, and finds which LA channel each

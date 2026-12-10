@@ -33,6 +33,9 @@ type CompileInfo struct {
 	ProgBytes int     `json:"prog_bytes"`
 	Steps     int     `json:"steps"`
 	Params    []Param `json:"params"`
+	// ProgHash names the compiled program (firmware with sequence_safety, "" from older firmware): the run
+	// sends it, and a pod that holds another program by then answers BP0106 instead of running that one.
+	ProgHash string `json:"prog_hash"`
 }
 
 func call(ctx context.Context, c Commander, req map[string]any) (map[string]json.RawMessage, error) {
@@ -116,9 +119,15 @@ type RunOptions struct {
 	AllowOverlap bool   // schedule conflicts run, and the later step is marked
 	// start_on (firmware API.md "Waiting for an edge"): t0 is an edge on a pin. StartOn is nil for none.
 	StartOn        *StartOn
-	StartTimeoutMS int           // how long to wait for the edge (0: the pod's default, 10 s)
-	Async          bool          // start, then poll; needs a Commander that keeps one connection
-	Poll           time.Duration // status poll interval of an async run (default 100 ms)
+	StartTimeoutMS int // how long to wait for the edge (0: the pod's default, 10 s)
+	// The safety options (firmware API.md "Safety"; features revision 36, sequence_safety).
+	SafeStateOn   string        // "emergency" (the pod's default) or "any_fault"
+	LinkTimeoutMS *int          // the heartbeat: 0 off, else 200 to 600000; nil sends none (the pod's default: off)
+	MaxMisses     *int          // timing miss MaxMisses + 1 stops the body and trips safe_state
+	MissIgnore    []int         // steps whose misses do not count
+	ProgHash      string        // the program this client compiled (CompileInfo.ProgHash); "" names none
+	Async         bool          // start, then poll; needs a Commander that keeps one connection
+	Poll          time.Duration // status poll interval of an async run (default 100 ms)
 	// Interrupt delivers Ctrl-C: the run is aborted (the pod runs finally) and its result read.
 	// A second delivery stops waiting for it.
 	Interrupt <-chan struct{}
@@ -144,6 +153,18 @@ func (o RunOptions) timingFields() map[string]any {
 	}
 	return m
 }
+
+// HasSafety says a safety option is set: the pod needs the sequence_safety feature.
+func (o RunOptions) HasSafety() bool {
+	return o.SafeStateOn != "" || o.LinkTimeoutMS != nil || o.MaxMisses != nil || len(o.MissIgnore) > 0
+}
+
+// Link timeouts of an async run that sets none (the SDK's defaults): the heartbeat is the status poll, so
+// over embeddedci.com, where a poll takes longer, it is longer.
+const (
+	LinkTimeoutLocalMS = 2000
+	LinkTimeoutCloudMS = 10000
+)
 
 // StartOn is the start_on run option: the run is prepared and armed, then t0 is this edge.
 type StartOn struct {
@@ -207,6 +228,10 @@ func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
 	if o.Poll <= 0 {
 		o.Poll = 100 * time.Millisecond
 	}
+	// The poll is the heartbeat of --link-timeout: keep it under a quarter of it, as the SDK does.
+	if o.LinkTimeoutMS != nil && *o.LinkTimeoutMS > 0 && o.Poll > time.Duration(*o.LinkTimeoutMS)*time.Millisecond/4 {
+		o.Poll = time.Duration(*o.LinkTimeoutMS) * time.Millisecond / 4
+	}
 	r := &runner{c: c, o: o}
 	req := map[string]any{"op": "run"}
 	if len(o.Args) > 0 {
@@ -226,6 +251,21 @@ func Run(ctx context.Context, c Commander, o RunOptions) (*Outcome, error) {
 		if o.StartTimeoutMS > 0 {
 			req["start_timeout_ms"] = o.StartTimeoutMS
 		}
+	}
+	if o.SafeStateOn != "" {
+		req["safe_state_on"] = o.SafeStateOn
+	}
+	if o.LinkTimeoutMS != nil {
+		req["link_timeout_ms"] = *o.LinkTimeoutMS
+	}
+	if o.MaxMisses != nil {
+		req["max_misses"] = *o.MaxMisses
+	}
+	if len(o.MissIgnore) > 0 {
+		req["miss_ignore"] = o.MissIgnore
+	}
+	if o.ProgHash != "" {
+		req["prog_hash"] = o.ProgHash
 	}
 	if o.Capture != nil {
 		req["capture"] = o.Capture.JSON()
@@ -376,6 +416,9 @@ func (r *runner) async(ctx context.Context, req map[string]any, limit time.Durat
 		}
 		st, err := r.status(ctx, rep.RunID)
 		if err != nil {
+			if r.o.SafeStateOn != "" || r.o.LinkTimeoutMS != nil {
+				err = fmt.Errorf("%w (run %d: the pod trips its safe_state and finally blocks itself when it loses this connection)", err, rep.RunID)
+			}
 			return nil, err
 		}
 		if st.Done {
@@ -509,11 +552,11 @@ type Location struct {
 }
 
 // IsCompileError says the code is one the compiler or the run's preparation gives for the source
-// itself (BP0097 to BP0104, and BP0110 and BP0111, the schedule check and the required timing
-// level): a mistake in the sequence, not a pod or run state.
+// itself (BP0097 to BP0104, and BP0110, BP0111, BP0114 and BP0115, the schedule check, the required timing
+// level, a resource two tasks share and a monitor that cannot run): a mistake in the sequence, not a pod or run state.
 func (l Location) IsCompileError() bool {
 	n, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(l.Code), "BP"))
-	return err == nil && (n >= 97 && n <= 104 || n == 110 || n == 111)
+	return err == nil && (n >= 97 && n <= 104 || n == 110 || n == 111 || n == 114 || n == 115)
 }
 
 func argInt(args map[string]any, key string) (int, bool) {

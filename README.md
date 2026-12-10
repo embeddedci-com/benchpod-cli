@@ -1527,12 +1527,86 @@ the timeline instead of running the next step late). A `deadline` fault (a `faul
 verdict `failed`. In `--json` the steps carry `iter`, `anchor_us`, `after_decision` and `expired`, and the result
 `steps_cut`, `steps_truncated` (`dropped`, `per_step`) and `timing.late_decisions`.
 
+**Safety: safe state, monitors, link loss** (pod firmware with the `sequence_safety` feature, features revision 36;
+on an older pod the command stops with exit code 7 before anything is sent). A sequence can watch the DUT while its
+body runs and put the bench into a safe state on its own, without waiting for the computer:
+
+```python
+@on_pod
+def charge(bp):
+    with setup():
+        bp.power_on("5v")
+    with safe_state():                  # runs on an emergency, before finally
+        bp.gpio("CHG_EN").low()
+        bp.power_off("5v")
+    try:
+        monitor(bp.gpio("ESTOP").read() == 0, every=100 * us, on_fail="safe_state", name="estop")
+        bp.gpio("CHG_EN").high(max_duration=50 * ms)
+        sleep(40 * ms)
+        bp.gpio("CHG_EN").low()
+    finally:
+        bp.power_off("5v")
+```
+
+`with safe_state():` (at most 16 calls and 100 ms of sleep, straight-line) runs when the body is tripped, then
+`finally` runs. A trip comes from a `monitor(...)` with `on_fail="safe_state"`, a lost link (`link`), Ctrl-C
+(`abort`), the run's timeout (`timeout`), an output held past its `max_duration=` (`max_duration`), more timing
+misses than `max_misses` (`max_misses`) and, with `--safe-state-on any_fault`, any other fault that stops the body
+(`fault`). By default a failed `check()`, `fail()`, a step error or a wait timeout stops the body and runs
+`finally` only. `monitor(condition, every=, on_fail=, confirm=, name=)` checks a GPIO or ADC condition on the pod's own
+schedule (50 us or more for a GPIO read, 500 us or more for an ADC read; at most 4 monitors, together at most 40 % of
+the pod's time); `on_fail` is `"fault"` (a `monitor` fault, the body goes on, the verdict is `failed`), `"abort"` or
+`"safe_state"`. `max_duration=` on `gpio`, `dac_output`, `power_on` and `current_out` puts the output back to its
+default when its time is up (a `max_duration` fault, the DUT's: verdict `failed`). A monitor the pod cannot run is
+refused with BP0115 (`FILE:LINE:` and the fix, exit code 2). A `safe_state` step that fails is a `safe_state` fault (the
+bench's: verdict `error`), and the others still run. A run with an ADC monitor cannot have `--capture` (BP0112).
+
+**Link loss.** A run whose connection closes trips at once, with or without `--async`: Ctrl-C of a run without
+`--async` closes the connection, and the pod runs `safe_state` and `finally` itself. For a connection that stays open
+but is dead (a pulled cable, a dropped WebSocket) an `--async` run has a heartbeat: every status poll is a command
+on the run's connection, and the pod trips when none arrives for `--link-timeout`. The default is 2 s over a LAN
+or USB connection and 10 s over embeddedci.com; the CLI polls at most every quarter of it. A lost link is a
+`connection` fault (the bench's: verdict `error`). A run without `--async` sends no commands while it runs, so it has no
+heartbeat and `--link-timeout` needs `--async`. If the CLI loses the connection of an `--async` run, it stops with an
+error naming the run id; the pod has tripped its safe state by then.
+
+The output gets these sections when the program uses them (the names are the SDK's `result.monitors`,
+`result.safe_state`, `result.link` and `result.max_duration`; times are since t0):
+
+```text
+monitors:
+  M  NAME   LINE  EVERY   ON_FAIL     SAMPLES  VIOLATIONS  FIRST      MIN  MAX
+  0  estop  10    100 us  safe_state  412      1           41.200 ms  0    1    tripped, reaction 44 us
+safe_state: ran (monitor 0), trigger 41.250 ms, first effect 41.294 ms, reaction 44 us
+link: timeout 2000 ms, last command seen 40.100 ms
+max_duration:
+  LINE  OUTPUT  LIMIT      SET       RESET      LATE
+  12    LA13    50.000 ms  1.000 ms  51.000 ms  13 us  expired
+run health: 0 misses, pod load 12.5 %, monitors used 310.0 us
+```
+
+`FIRST` is the first violating sample, `MIN` and `MAX` the values the condition read (a GPIO 0 or 1, an ADC in
+volts; one per read), and the notes say `slipped` samples (a sample that fell inside a timed step waits for it),
+`confirm N`, read errors and gaps. `reaction` is the time from the violating sample to the first effect of
+`safe_state`. `run health` is `timing.misses` (a bounded step late past its bound or a hard step off its plan; with
+`max_misses` the miss after it is a `timing` fault with `max_misses_exceeded` and fails the run), `timing.load_pct`
+(the pod's busy share of the body) and `timing.monitor_ns`. `yield:` shows how often the pod gave the network a tick
+and what it answered during the run (`timing.yield`). A `hard lead:` line (`timing.fpga.lead_min_ns`) is the least time
+from reaching a hard step to its edge, and `hard steps off their plan:` (`timing.fpga.broken`) appears only when a hard step
+missed its plan. `--json` keeps all of it: the result's `monitors`, `safe_state`, `link` and `max_duration`, and in
+`timing` the `misses`, `max_misses`, `load_pct`, `monitor_ns`, `yields`, `yield` and in `fpga` `lead_min_ns`,
+`lead_min_step` and `broken`. The `safe_state` steps are in `steps` with `sec` `safe_state`.
+
+The CLI sends the compiled program's `prog_hash` with the run: the pod holds one program for every client, and if the
+web app or another connection compiled another one in between, the run is refused (BP0106) and the CLI compiles and runs
+once more. The CLI never sends `sequence run` twice for one command.
+
 `Ctrl-C` aborts the run: the pod stops the body, runs the `finally` block and the result is printed.
 A second `Ctrl-C` stops waiting. The global `--timeout` is how long the pod lets the run take
 (default 60 s, at most 600 s).
 
 Exit code 0: the verdict is passed (the run is done with no failing fault and no failed check). 1: it failed, errored, was inconclusive or was aborted. 2: the
-source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111, BP0112, BP0113); the
+source does not compile, or the pod refuses the program at one of its lines (BP0110, BP0111, BP0112, BP0113, BP0115); the
 error is printed as `FILE:LINE:COL: message` and the fix. 3 to 7 as for
 any command (BP0105 is 4, busy).
 
@@ -1540,13 +1614,15 @@ any command (BP0105 is 4, busy).
 |-----------|---------|---------|
 | `--arg`   | (none)  | A parameter of the function as `name=value`, repeatable. The value is JSON when it parses (`3`, `true`, `"text"`), a time with a unit (`1ms`, `250us`, `2s`) is seconds, anything else is text. |
 | `--async` | `false` | Start the run and poll it over one connection, instead of waiting for the pod's answer to the run command. |
-| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`, and for hard steps `fpga_ts`, `ran_bounded`, `guarantee_broken`; a `wait_for` step has `la`, `edge`, `timeout_us`, `measured_us` (the edge), `waited_us`, `seen_late_us`, `fpga_ts`, and the step after it may have `after_edge`), `faults` (a timing fault may have `guarantee_broken`), `checks`, `timing` (`bounded_steps`, `hard_steps`, `fpga` with `clk_hz`, `t0_ts`, `ppm`, `arm_ns`, `status_ns`, `slack_ns`, `prep_ns`, `check_ns`, `gap_ns`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out`, `mark_steps`, and `t0_source` (`timer` or `start_on`), `start_on` and `t0_edge_fpga_ts`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
+| `--json`  | `false` | Print the pod's result as JSON: `ok`, `run_id`, `status`, `value`, `steps` (`i`, `line`, `cmd`, `sec`, `planned_us`, `issued_us`, `end_us`, `late_us`, `ok`, `ran`, and with timing levels `level`, `resource`, `effect_us`, `masked_ns`, `late_ns`, `trigger`, `chained`, `conflict_with`, and for hard steps `fpga_ts`, `ran_bounded`, `guarantee_broken`; a `wait_for` step has `la`, `edge`, `timeout_us`, `measured_us` (the edge), `waited_us`, `seen_late_us`, `fpga_ts`, and the step after it may have `after_edge`), `faults` (a timing fault may have `guarantee_broken` or `max_misses_exceeded`), `checks`, `monitors`, `safe_state`, `link`, `max_duration`, `timing` (`bounded_steps`, `hard_steps`, `fpga` with `clk_hz`, `t0_ts`, `ppm`, `arm_ns`, `status_ns`, `slack_ns`, `prep_ns`, `check_ns`, `gap_ns`, `max_late_us`, `max_late_step`, `max_masked_ns`) and, with the options, `trigger_out`, `mark_steps`, and `t0_source` (`timer` or `start_on`), `start_on` and `t0_edge_fpga_ts`. With `--capture` each step also has `measured_us`, `error_us` and `measured_width_us`, and the result a `verdict`. |
 | `--require` | (none) | `bounded`: refuse the run (BP0111, exit 2) when a body step would run best effort; `hard`: when one would run below hard (needs the `sequence_hard` feature, gateware 70 or later). The error names the first one and its line. |
 | `--trigger-out` | (none) | A pin (an LA channel number, `LA9` or a wiring name) that gets a 1 us high pulse at t0, for a scope or logic analyzer. When the first bounded step is within about 23 us of t0 the pulse rides in that step's write. |
 | `--mark-steps` | (none) | A pin that is driven low before t0 and toggles with every body step (in the same write as a bounded step), and goes low again when the body ends. |
 | `--allow-overlap` | `false` | Run steps that collide on one resource anyway and mark the later one (`overlaps step N`), instead of refusing the run (BP0110). A write that would hold interrupts off for over 60 us is always refused. |
 | `--start-on` | (none) | Start the run on an edge: `PIN` or `PIN:EDGE`, where PIN is an LA channel number, `LA6` or a wiring name and EDGE is `rising` (default), `falling` or `edge` (either). t0 is that edge. Needs `sequence_wait`; not with `--trigger-out` or `--capture`. |
 | `--start-timeout` | `10s` | How long `--start-on` waits for its edge (`500ms`, `30s`; 1 ms to 10 min). No edge in time fails the run (`start_timeout`, verdict `error`) with nothing run. |
+| `--safe-state-on` | `emergency` | Which faults run the sequence's `safe_state` block: `emergency` (a monitor with `on_fail="safe_state"`, a lost link, Ctrl-C, the timeout, `max_duration`, `max_misses`) or `any_fault` (every fault that stops the body). Needs `sequence_safety`. |
+| `--link-timeout` | `2s` (LAN, USB), `10s` (embeddedci.com) | An `--async` run's heartbeat: the pod runs `safe_state` and `finally` when no command arrives on the run's connection for this long (`200ms` to `10m`; `0` turns it off). Needs `--async` and `sequence_safety`; the default is sent only to a pod that has the feature. |
 | `--capture` | off | Record the pins during the run and show when each step really happened (see below). `--capture=1,2,READY` names the LA channels (numbers, `laN` or wiring names); alone it uses the pins the program drives, or all 14. |
 | `--capture-adc` | (none) | Also record the ADC from this source: `ext`, `cal1`, `cal2` or `current_in`. On its own it records the ADC only. |
 | `--capture-rate` | the pod picks | LA sample rate of the capture, for example `12MHz` (24 MHz divided by a whole number, at most 12 MS/s). |

@@ -37,6 +37,77 @@ type Result struct {
 	T0Source       string          `json:"t0_source"`
 	StartOn        *StartOnInfo    `json:"start_on"`
 	T0EdgeFPGATS   *int64          `json:"t0_edge_fpga_ts"`
+
+	// The safety sections (firmware with sequence_safety), each present only when the program uses it:
+	// Monitors has one entry per monitor(), SafeState says what the safe_state block did (nil when it did
+	// not run), Link the run's connection supervision and MaxDuration the outputs that had a max_duration.
+	Monitors    []Monitor     `json:"monitors"`
+	SafeState   *SafeState    `json:"safe_state"`
+	Link        *Link         `json:"link"`
+	MaxDuration []MaxDuration `json:"max_duration"`
+}
+
+// Monitor is one monitor(...) of the run (the SDK's MonitorStats). Times are microseconds since t0. Min and
+// Max hold one value per read of the condition (a GPIO read is 0 or 1, an ADC read volts).
+type Monitor struct {
+	M              int       `json:"m"`
+	Name           string    `json:"name"`
+	Line           int       `json:"line"`
+	EveryUS        float64   `json:"every_us"`
+	OnFail         string    `json:"on_fail"`
+	Confirm        int       `json:"confirm"`
+	StartUS        *float64  `json:"start_us"`
+	EndUS          *float64  `json:"end_us"`
+	Samples        int       `json:"samples"`
+	Violations     int       `json:"violations"`
+	ReadErrors     int       `json:"read_errors"`
+	FirstViolation *float64  `json:"first_violation_us"`
+	FirstValue     []float64 `json:"first_value"`
+	Min            []float64 `json:"min"`
+	Max            []float64 `json:"max"`
+	MaxGapUS       *float64  `json:"max_gap_us"`
+	Slipped        int       `json:"slipped"`
+	MaxSlipUS      *float64  `json:"max_slip_us"`
+	Tripped        bool      `json:"tripped"`
+	ReactionUS     *float64  `json:"reaction_us"`
+	ReadNS         []int64   `json:"read_ns"`
+}
+
+// SafeState is the result's safe_state object: why the safe state ran and how fast. Reason is monitor, link,
+// abort, timeout, max_duration, max_misses or fault; Monitor is the tripping monitor's index.
+type SafeState struct {
+	Reason        string   `json:"reason"`
+	Monitor       *int     `json:"monitor"`
+	TriggerUS     *float64 `json:"trigger_us"`
+	FirstEffectUS *float64 `json:"first_effect_us"`
+	ReactionUS    *float64 `json:"reaction_us"`
+	OK            *bool    `json:"ok"`
+	FailedSteps   int      `json:"failed_steps"`
+	Ignored       int      `json:"ignored"`
+}
+
+// Link is the result's link object: the heartbeat (TimeoutMS 0: off), when the last command of the run's
+// connection arrived and, when the link was lost, how ("closed" or "timeout") and when.
+type Link struct {
+	TimeoutMS  int      `json:"timeout_ms"`
+	LastSeenUS *float64 `json:"last_seen_us"`
+	Lost       *string  `json:"lost"`
+	LostUS     *float64 `json:"lost_us"`
+}
+
+// MaxDuration is one output that had a max_duration and was set during the run. Output is LA13, dac:cal1,
+// rail:5v or current_out.
+type MaxDuration struct {
+	I        int      `json:"i"`
+	Line     int      `json:"line"`
+	Output   string   `json:"output"`
+	LimitUS  *float64 `json:"limit_us"`
+	SetUS    *float64 `json:"set_us"`
+	ResetUS  *float64 `json:"reset_us"`
+	LateUS   *float64 `json:"late_us"`
+	Expired  bool     `json:"expired"`
+	AtRunEnd bool     `json:"at_run_end"`
+	ResetOK  *bool    `json:"reset_ok"`
 }
 
 // StepsTruncated is steps_truncated: the pod lists the first 128 occurrences, then each step's last one;
@@ -83,6 +154,39 @@ type Timing struct {
 	// running the next step late); LateDecisionMaxUS is the largest (firmware with sequence_flow).
 	LateDecisions     int     `json:"late_decisions"`
 	LateDecisionMaxUS float64 `json:"late_decision_max_us"`
+	// Run health (firmware with sequence_safety): Misses counts the timing misses (a bounded step late past its
+	// bound, a hard step off its plan), MaxMisses is the run option, LoadPct the pod's busy share of the body,
+	// MonitorNS the monitors' CPU time, Yields how often the pod gave the network and watchdog a tick between
+	// closely spaced steps and Yield how those and the pings went.
+	Misses    *int       `json:"misses"`
+	MaxMisses *int       `json:"max_misses"`
+	LoadPct   *float64   `json:"load_pct"`
+	MonitorNS *int64     `json:"monitor_ns"`
+	Yields    *int       `json:"yields"`
+	Yield     *YieldInfo `json:"yield"`
+}
+
+// YieldInfo is timing.yield: tick ticks given away, mon_sleep sleeps to the next monitor sample, served pings and
+// sequence status or abort lines answered during the run, busy other commands that had to wait (a sync run answers
+// them after its end) and busy_kind the last of them (15 a command other than ping, 14 one on a sync run's own
+// connection, 13 more pings than one answer, 12 commands held aside). ServeMaxNS is the longest answer.
+type YieldInfo struct {
+	Tick       int    `json:"tick"`
+	MonSleep   int    `json:"mon_sleep"`
+	Served     int    `json:"served"`
+	Busy       int    `json:"busy"`
+	BusyKind   int    `json:"busy_kind"`
+	ServeMaxNS *int64 `json:"serve_max_ns"`
+}
+
+// FPGABroken is timing.fpga.broken, present only when a hard step did not hold its plan: steps off the plan,
+// with check flags raised, not applied or failed, and the largest miss in nanoseconds.
+type FPGABroken struct {
+	OffPlan    int   `json:"off_plan"`
+	Flags      int   `json:"flags"`
+	NotApplied int   `json:"not_applied"`
+	Failed     int   `json:"failed"`
+	OffMaxNS   int64 `json:"off_max_ns"`
 }
 
 // FPGATiming is timing.fpga: the FPGA's clock (24 MHz) against the sequence clock in ppm, where t0 falls
@@ -97,6 +201,11 @@ type FPGATiming struct {
 	PrepNS   *int64  `json:"prep_ns"`
 	CheckNS  *int64  `json:"check_ns"`
 	GapNS    *int64  `json:"gap_ns"`
+	// LeadMinNS is the least time from reaching a hard step to its edge, at step LeadMinStep; Broken is set only
+	// when a hard step did not hold its plan (firmware with sequence_safety).
+	LeadMinNS   *int64      `json:"lead_min_ns"`
+	LeadMinStep *int        `json:"lead_min_step"`
+	Broken      *FPGABroken `json:"broken"`
 }
 
 // TriggerOut is the pulse of the trigger_out run option: times in microseconds since t0 (negative:
@@ -188,6 +297,8 @@ type Fault struct {
 	// GuaranteeBroken: a hard step landed off its plan by more than one FPGA clock, was deferred,
 	// collided, replaced, not applied as armed, or ran bounded. It fails the run.
 	GuaranteeBroken bool `json:"guarantee_broken"`
+	// MaxMissesExceeded: the timing miss after the run option max_misses; it fails the run.
+	MaxMissesExceeded bool `json:"max_misses_exceeded"`
 }
 
 // Check is one check() of the sequence.
@@ -211,7 +322,7 @@ func ParseResult(raw []byte) (*Result, error) {
 func failing(f Fault) bool {
 	switch f.Cat {
 	case "timing":
-		return f.GuaranteeBroken
+		return f.GuaranteeBroken || f.MaxMissesExceeded
 	case "capture", "unsplit":
 		return false
 	}
@@ -221,7 +332,7 @@ func failing(f Fault) bool {
 // benchOwned is a fault of the bench (the pod or the link), not of the device under test.
 func benchOwned(f Fault) bool {
 	switch f.Cat {
-	case "step_error", "connection", "start_timeout":
+	case "step_error", "connection", "start_timeout", "safe_state":
 		return true
 	case timingCat:
 		return true // only a broken hard guarantee gets here (failing); a late bounded step is a warning
@@ -525,6 +636,7 @@ func (r *Result) Render(w io.Writer, file, where string, interrupted bool) {
 		r.renderTruncated(w)
 	}
 	r.renderTiming(w)
+	r.renderSafety(w)
 	r.renderCapture(w)
 	warnings := 0
 	for _, f := range r.Faults {
@@ -707,6 +819,19 @@ func (r *Result) renderTiming(w io.Writer) {
 			line += ", FPGA clock not synced (the steps ran bounded)"
 		}
 		fmt.Fprintln(w, line)
+		if f := t.FPGA; f != nil {
+			if f.LeadMinNS != nil {
+				lead := fmt.Sprintf("hard lead: at least %.1f us from reaching a step to its edge", float64(*f.LeadMinNS)/1000)
+				if f.LeadMinStep != nil {
+					lead += fmt.Sprintf(" (step %d)", *f.LeadMinStep)
+				}
+				fmt.Fprintln(w, lead)
+			}
+			if b := f.Broken; b != nil {
+				fmt.Fprintf(w, "hard steps off their plan: %d off plan (up to %d ns), %d with flags, %d not applied, %d failed\n",
+					b.OffPlan, b.OffMaxNS, b.Flags, b.NotApplied, b.Failed)
+			}
+		}
 	}
 	if t := r.Timing; t != nil && t.BoundedSteps > 0 {
 		runs, steps := r.levelCount("bounded")
