@@ -203,6 +203,8 @@ type podWiring struct {
 	SpiCs    *int `json:"spi_cs"`
 	UartRx   *int `json:"uart_rx"`
 	UartTx   *int `json:"uart_tx"`
+	// UartBaud is the profile's UART speed; nil = not set (115200).
+	UartBaud *int `json:"uart_baud"`
 	// Monitors are the external INA current monitors (see wiring_monitors.go).
 	Monitors []profileMonitor `json:"monitors"`
 	// Signals are the profile's named DUT signals ("DRDY" on LA7).

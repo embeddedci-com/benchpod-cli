@@ -267,6 +267,20 @@ func signatureEnd(code string) int {
 	return len(code)
 }
 
+// Code is a program's text with comments and the inside of strings blanked (offsets kept: the result is as long as the text): what a
+// check for a construct, such as a feature gate, should look at, so that a comment or a string that mentions it
+// does not count.
+func Code(text string) string {
+	orig := strings.Split(text, "\n")
+	lines := codeLines(text)
+	for i, l := range lines {
+		if pad := len(orig[i]) - len(l); pad > 0 {
+			lines[i] = l + strings.Repeat(" ", pad) // a cut-off comment is blanked, not removed: offsets stay the text's
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // codeLines returns the lines of a program's text with comments and the inside of strings blanked, so a call written in
 // either (a docstring that mentions print("x") or helper(bp)) is not taken for a call. Triple-quoted strings (both
 // ”' and """) run over lines; single-quoted ones end with their line. Line count and columns are kept.
@@ -418,13 +432,18 @@ func (e *SourceWordError) FileLine() int { return e.Line + e.LineOffset }
 type scanState struct {
 	depth  int
 	triple string // """ or ''' while inside such a string
+	cont   bool   // the last line ended with a backslash outside any string: the next line continues the statement
 }
 
-func (s *scanState) open() bool { return s.depth > 0 || s.triple != "" }
+func (s *scanState) open() bool { return s.depth > 0 || s.triple != "" || s.cont }
 
 // scan reads one line. Single-line strings and comments are skipped.
 func (s *scanState) scan(line string) {
 	var q byte
+	end := len(line)
+	defer func() {
+		s.cont = q == 0 && s.triple == "" && strings.HasSuffix(strings.TrimRight(line[:end], " \t"), `\`)
+	}()
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		switch {
@@ -449,6 +468,7 @@ func (s *scanState) scan(line string) {
 				q = c
 			}
 		case c == '#':
+			end = i
 			return
 		case c == '(' || c == '[' || c == '{':
 			s.depth++
