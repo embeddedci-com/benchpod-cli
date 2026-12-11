@@ -184,3 +184,26 @@ func TestUsesPrint(t *testing.T) {
 		}
 	}
 }
+
+func TestDocstringsAreNotCode(t *testing.T) {
+	docs := []string{
+		"def helper(bp):\n    bp.gpio(1).low()\n\ndef top(bp):\n    \"\"\"Calls helper(bp) and print(\"x\")\n    on two lines: helper(bp)\n    \"\"\"\n    bp.gpio(2).high()\n",
+		"def top(bp):\n    '''print(\"x\")\n    log(bp)\n    '''\n    bp.gpio(2).high()\n",
+	}
+	for _, text := range docs {
+		if n := UsesPrint(text); n != 0 {
+			t.Errorf("print in a docstring counted as a print at line %d:\n%s", n, text)
+		}
+	}
+	if got := calledNames(docs[0][strings.Index(docs[0], "def top"):]); len(got) != 0 {
+		t.Errorf("a call in a docstring counted as a call: %v", got)
+	}
+	// code after the docstring still counts
+	code := "def top(bp):\n    \"\"\"doc\"\"\"\n    print(\"x\")\n    helper(bp)\n"
+	if UsesPrint(code) != 3 {
+		t.Errorf("a print after a one-line docstring is missed")
+	}
+	if got := calledNames(code); len(got) != 1 || got[0] != "helper" {
+		t.Errorf("calledNames after a docstring: %v", got)
+	}
+}

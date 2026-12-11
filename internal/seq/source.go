@@ -219,11 +219,11 @@ func calledNames(text string) []string {
 	callRe := regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*` + regexp.QuoteMeta(m[1]) + `\s*[,)]`)
 	var names []string
 	seen := map[string]bool{}
-	for i, l := range strings.Split(text, "\n") {
+	for i, l := range codeLines(text) {
 		if i == 0 {
 			continue // the def line itself
 		}
-		for _, c := range callRe.FindAllStringSubmatch(stripComment(l), -1) {
+		for _, c := range callRe.FindAllStringSubmatch(l, -1) {
 			if !seen[c[1]] {
 				seen[c[1]] = true
 				names = append(names, c[1])
@@ -233,30 +233,53 @@ func calledNames(text string) []string {
 	return names
 }
 
-// stripComment drops a trailing # comment and blanks the inside of one-line strings, so a call written in either
-// is not taken for a call.
-func stripComment(l string) string {
-	out := []byte(l)
-	var q byte
-	for i := 0; i < len(l); i++ {
-		c := l[i]
-		switch {
-		case q != 0:
-			if c == '\\' && i+1 < len(l) {
-				out[i], out[i+1] = ' ', ' '
-				i++
-			} else if c == q {
-				q = 0
-			} else {
-				out[i] = ' '
+// codeLines returns the lines of a program's text with comments and the inside of strings blanked, so a call written in
+// either (a docstring that mentions print("x") or helper(bp)) is not taken for a call. Triple-quoted strings (both
+// ”' and """) run over lines; single-quoted ones end with their line. Line count and columns are kept.
+func codeLines(text string) []string {
+	lines := strings.Split(text, "\n")
+	out := make([]string, len(lines))
+	tri := "" // the delimiter of the triple-quoted string we are inside, across lines
+	for n, l := range lines {
+		b := []byte(l)
+		var q byte
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			switch {
+			case tri != "":
+				if strings.HasPrefix(l[i:], tri) {
+					i += 2
+					tri = ""
+				} else {
+					if c == '\\' && i+1 < len(l) {
+						b[i], b[i+1] = ' ', ' '
+						i++
+					} else {
+						b[i] = ' '
+					}
+				}
+			case q != 0:
+				if c == '\\' && i+1 < len(l) {
+					b[i], b[i+1] = ' ', ' '
+					i++
+				} else if c == q {
+					q = 0
+				} else {
+					b[i] = ' '
+				}
+			case strings.HasPrefix(l[i:], `"""`) || strings.HasPrefix(l[i:], "'''"):
+				tri = l[i : i+3]
+				i += 2
+			case c == '"' || c == '\'':
+				q = c
+			case c == '#':
+				b = b[:i]
+				i = len(l)
 			}
-		case c == '"' || c == '\'':
-			q = c
-		case c == '#':
-			return string(out[:i])
 		}
+		out[n] = string(b)
 	}
-	return string(out)
+	return out
 }
 
 // collectHelpers finds the defs the sequence calls, and the ones they call, in file order. It refuses what the pod
@@ -462,8 +485,8 @@ var printRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])(?:print|log)\s*\(`)
 // UsesPrint reports a print(...) or log(...) call in a program's text (it needs the pod's sequence_print feature),
 // with the line of the first one; 0 when there is none.
 func UsesPrint(text string) int {
-	for i, l := range strings.Split(text, "\n") {
-		if printRe.MatchString(stripComment(l)) {
+	for i, l := range codeLines(text) {
+		if printRe.MatchString(l) {
 			return i + 1
 		}
 	}
