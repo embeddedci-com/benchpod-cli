@@ -19,6 +19,10 @@ type Result struct {
 	Steps  []Step          `json:"steps"`
 	Faults []Fault         `json:"faults"`
 	Checks []Check         `json:"checks"`
+	// Prints are the lines print(...) / log(...) wrote, in order (firmware with sequence_print); PrintsDropped counts
+	// the ones past the 64 the pod keeps.
+	Prints        []Print `json:"prints"`
+	PrintsDropped int     `json:"prints_dropped"`
 	// Timing summarizes the bounded and hard steps; TriggerOut is the trigger_out option's pulse; MarkSteps the
 	// mark_steps pin. nil when the pod reports none (firmware without timing levels).
 	Timing     *Timing     `json:"timing"`
@@ -309,6 +313,16 @@ type Fault struct {
 }
 
 // Check is one check() of the sequence.
+// Print is one print(...) / log(...) line of the run. TUS is microseconds since the body's start (setup and finally:
+// since the section's start); Sec is setup, body, finally or task (then Task is the task's number).
+type Print struct {
+	Line int     `json:"line"`
+	Sec  string  `json:"sec"`
+	Task int     `json:"task"`
+	TUS  float64 `json:"t_us"`
+	Text string  `json:"text"`
+}
+
 type Check struct {
 	Line    int    `json:"line"`
 	OK      bool   `json:"ok"`
@@ -692,6 +706,16 @@ func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose b
 			state = "FAILED"
 		}
 		fmt.Fprintf(w, "check %s:%d: %s: %s\n", file, c.Line, state, c.Message)
+	}
+	for _, p := range r.Prints {
+		where := p.Sec
+		if p.Sec == "task" {
+			where = fmt.Sprintf("task %d", p.Task)
+		}
+		fmt.Fprintf(w, "print %s:%d: %s [%s] %s\n", file, p.Line, FormatFloatUS(p.TUS), where, p.Text)
+	}
+	if r.PrintsDropped > 0 {
+		fmt.Fprintf(w, "print: %d more lines were not kept (the pod keeps 64 a run)\n", r.PrintsDropped)
 	}
 	if v := strings.TrimSpace(string(r.Value)); v != "" && v != "null" {
 		fmt.Fprintf(w, "value: %s\n", v)

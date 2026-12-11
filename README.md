@@ -1475,7 +1475,7 @@ had happened; an error stays the same error. This covers `seq run`, `spi-flash` 
 LAN, the USB network and embeddedci.com. A pod without the feature gets no id and no resend: a command lost
 mid-way fails with the connection error, and you check the pod before running it again.
 
-### `benchpod sequence run FILE.py::FUNCTION`
+### `benchpod sequence run FILE.py[::FUNCTION]`
 
 Compile the function on the pod and run it. It prints a table with one row per step (the file line,
 the section, the command, its timing level, the planned time, the time the step started and how late
@@ -1672,7 +1672,38 @@ The last line is the verdict: `passed`, `failed` (a fault of the device under te
 stopped early with no failing fault). `timing`, `capture` and `unsplit` faults are warnings and do not
 fail the run. Exit code 0 is a `passed` verdict.
 
-### `benchpod sequence check FILE.py::FUNCTION`
+**Choosing the function.** `::FUNCTION` may be left out when the file has exactly one function decorated with
+`@on_pod` (also `@on_pod(...)` and `@benchpod.on_pod`): `benchpod sequence run pulse.py`. With none or several the
+command exits 2 and lists them; name one as `FILE.py::FUNCTION`.
+
+**Calling functions** (pod firmware with `sequence_calls`). A sequence may call other functions of the same file, with
+the pod first: `pulse(bp, "A")` as a statement, `v = settle(bp)` or `return settle(bp)`. The CLI sends the functions
+the sequence calls (and the ones they call) before it, as one source, and keeps every function on its own file
+line, so the steps table, errors and faults name the file line of the function the step is in.
+
+```python
+def pulse(bp, pin, width=10 * us):
+    bp.gpio(pin).high()
+    sleep(width)
+    bp.gpio(pin).low()
+
+@on_pod
+def boot(bp, n=3):
+    for i in range(n):
+        pulse(bp, "STROBE", width=50 * us)
+```
+
+Each call is copied where it is written, so it costs nothing at run time. Define the called functions above the
+sequence; recursion, a call inside an expression, `monitor`/`with task` in a called function, more than 8 functions
+or calls more than 3 deep are refused (exit 2, with the pod's own message and line). A pod without the feature gets
+a "update the pod" message (exit 7) before anything is sent.
+
+**Printing** (pod firmware with `sequence_print`). `print(...)` or `log(...)` in a sequence records a line in the result
+with its time (up to 8 values, 4 of them numbers; allowed in `setup()`, the body, tasks, called functions and
+`finally`, not in `safe_state()`). The run prints each as `print FILE:LINE: TIME [SECTION] text` after the checks, and
+`--json` has `prints` and `prints_dropped` (the pod keeps 64 lines a run).
+
+### `benchpod sequence check FILE.py[::FUNCTION]`
 
 Compile the function and print its steps and parameters, or the error as `FILE:LINE:COL: message` with the fix
 (exit code 2). No pod, no connection and no login: the compiler is the pod's own, built into this program as

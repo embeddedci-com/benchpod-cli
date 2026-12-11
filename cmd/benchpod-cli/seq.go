@@ -83,10 +83,12 @@ type seqRunFlags struct {
 func newSeqRunCmd(g *globalFlags) *cobra.Command {
 	var f seqRunFlags
 	cmd := &cobra.Command{
-		Use:   "run FILE.py::FUNCTION",
+		Use:   "run FILE.py[::FUNCTION]",
 		Short: "Compile a function and run it on the pod, each step at its deadline",
 		Long: "Find FUNCTION in FILE.py (a decorator such as @on_pod above it is skipped), have the pod compile\n" +
-			"it and run it. Time 0 is the first step of the body; sleep(...) and at(...) set when the next step\n" +
+			"it and run it. ::FUNCTION may be left out when the file has exactly one @on_pod function.\n" +
+			"A sequence may call other functions of the file, defined above it: pulse(bp, \"A\"), v = settle(bp); they\n" +
+			"are sent with it (\"Calling functions\" in the README). Time 0 is the first step of the body; sleep(...) and at(...) set when the next step\n" +
 			"starts. The result lists every step with its planned and issued time and how late it started.\n\n" +
 			"--arg name=value gives a parameter of the function (JSON when it parses; 1ms, 250us and 2s are seconds).\n" +
 			"--run-timeout is how long the pod lets the run take (default 60 s, up to 600 s). Pin names in the\n" +
@@ -163,22 +165,27 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 	return cmd
 }
 
+// isSeqTarget says an argument names a sequence: FILE.py::FUNCTION or a .py file.
+func isSeqTarget(a string) bool {
+	return strings.Contains(a, "::") || strings.HasSuffix(strings.ToLower(a), ".py")
+}
+
 // seqRunTarget finds FILE.py::FUNCTION among the arguments. `--capture 1,2 f.py::fn` parses the
 // channel list as a first argument (the flag's value is optional), so it is taken as the list.
 func seqRunTarget(f *seqRunFlags, args []string) (string, error) {
 	var target string
 	for _, a := range args {
 		switch {
-		case strings.Contains(a, "::") && target == "":
+		case isSeqTarget(a) && target == "":
 			target = a
-		case f.captureLA == "*" && !strings.Contains(a, "::"):
+		case f.captureLA == "*" && !isSeqTarget(a):
 			f.captureLA = a
 		default:
-			return "", usageErrorf("seq run takes FILE.py::FUNCTION (give a capture channel list as --capture=LIST)")
+			return "", usageErrorf("seq run takes FILE.py::FUNCTION, or FILE.py when it has one @on_pod function (give a capture channel list as --capture=LIST)")
 		}
 	}
 	if target == "" {
-		return "", usageErrorf("seq run takes FILE.py::FUNCTION")
+		return "", usageErrorf("seq run takes FILE.py::FUNCTION, or FILE.py when it has one @on_pod function")
 	}
 	f.capture = f.captureLA != ""
 	return target, nil
@@ -187,7 +194,7 @@ func seqRunTarget(f *seqRunFlags, args []string) (string, error) {
 func newSeqCheckCmd(g *globalFlags) *cobra.Command {
 	var jsonOut, onPod bool
 	cmd := &cobra.Command{
-		Use:   "check FILE.py::FUNCTION",
+		Use:   "check FILE.py[::FUNCTION]",
 		Short: "Compile a function on the pod without running it: errors with their file line",
 		Long: "Compile FUNCTION and report its steps and parameters, or the error as FILE:LINE:COL: message\n" +
 			"with the fix. Nothing runs and no pod is needed: the compiler is the pod's own, built into this program.\n" +
@@ -253,7 +260,8 @@ var seqOpen = func(g *globalFlags, what string, async bool) (seq.Commander, stri
 	return t.client, t.where(), func() {}, nil
 }
 
-// seqSource reads FILE.py::FUNCTION.
+// seqSource reads FILE.py::FUNCTION, or FILE.py when the file has exactly one @on_pod function. The functions of
+// the file the function calls go with it.
 func seqSource(target string) (file string, src *seq.Source, err error) {
 	file, fn, err := seq.SplitTarget(target)
 	if err != nil {
@@ -262,6 +270,11 @@ func seqSource(target string) (file string, src *seq.Source, err error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return "", nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if fn == "" {
+		if fn, err = seq.DefaultFunction(string(raw)); err != nil {
+			return "", nil, &usageError{err: fmt.Errorf("%s: %w", file, err)}
+		}
 	}
 	src, err = seq.Extract(string(raw), fn)
 	if err != nil {
@@ -349,6 +362,12 @@ func runSeqCheckOn(g *globalFlags, target string, jsonOut, onPod bool, out io.Wr
 		}
 	}
 	if err := requireSeqTasks(c, g.effectiveTimeout(seqCompileTimeout), src.Text); err != nil {
+		return err
+	}
+	if err := requireSeqCalls(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
+		return err
+	}
+	if err := requireSeqPrint(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(seqCompileTimeout))
@@ -581,6 +600,45 @@ func requireSeqFlow(c seq.Commander, limit time.Duration, what string) error {
 	return nil
 }
 
+// requireSeqCalls refuses ahead when the sequence calls other functions and the pod's features table has no
+// sequence_calls (revision 45): its compiler would refuse the source. A status that cannot be read is not a reason
+// to stop.
+func requireSeqCalls(c seq.Commander, limit time.Duration, src *seq.Source) error {
+	if len(src.Helpers) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	if ok, err := features.Has(raw, "sequence_calls"); err == nil && !ok {
+		return &updatePodError{msg: fmt.Sprintf("%s calls other functions (%s), which needs pod firmware with sequence_calls (features revision 45): update the pod with `benchpod flash-self`, or write the called functions' steps in %s itself", src.Name, strings.Join(src.Helpers, ", "), src.Name)}
+	}
+	return nil
+}
+
+// requireSeqPrint refuses ahead when the source has print(...) or log(...) and the pod's features table has no
+// sequence_print (revision 46): an older pod refuses a program with a print (BP0107). A status that cannot be read
+// is not a reason to stop.
+func requireSeqPrint(c seq.Commander, limit time.Duration, src *seq.Source) error {
+	line := seq.UsesPrint(src.Text)
+	if line == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	if ok, err := features.Has(raw, "sequence_print"); err == nil && !ok {
+		return &updatePodError{msg: fmt.Sprintf("print(...) and log(...) (line %d of the program) need pod firmware with sequence_print (features revision 46): update the pod with `benchpod flash-self`, or take the print out", src.LineOffset+line)}
+	}
+	return nil
+}
+
 var taskRe = regexp.MustCompile(`\bwith\s+task\(`)
 
 // requireSeqTasks refuses ahead when the source has a `with task(...)` block and the pod's features table has no
@@ -717,6 +775,12 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		}
 	}
 	if err := requireSeqTasks(c, g.effectiveTimeout(seqCompileTimeout), src.Text); err != nil {
+		return err
+	}
+	if err := requireSeqCalls(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
+		return err
+	}
+	if err := requireSeqPrint(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
 		return err
 	}
 	if opts.HasTiming() {
