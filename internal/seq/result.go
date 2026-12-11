@@ -758,16 +758,28 @@ func (r *Result) ordered() []Step {
 	return out
 }
 
-// levelCount is how many listed occurrences ran at a level and how many different steps they were.
+// levelCount is how many occurrences ran at a level and how many different steps they were. A truncated
+// list (steps_truncated) still lists each step's last occurrence; its total comes from per_step.
 func (r *Result) levelCount(level string) (runs, steps int) {
-	seen := map[int]bool{}
+	listed := map[int]int{}
 	for _, s := range r.Steps {
 		if s.Level == level && !s.IsWait() && !s.IsDeadline() {
-			runs++
-			seen[s.I] = true
+			listed[s.I]++
 		}
 	}
-	return runs, len(seen)
+	total := map[int]int{}
+	if t := r.StepsTruncated; t != nil {
+		for _, st := range t.PerStep {
+			total[st.I] = st.Count
+		}
+	}
+	for i, n := range listed {
+		if c := total[i]; c > n {
+			n = c
+		}
+		runs += n
+	}
+	return runs, len(listed)
 }
 
 // countText is "3 steps" or, when loops ran steps more than once, "11 runs of 3 steps".
