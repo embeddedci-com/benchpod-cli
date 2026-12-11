@@ -207,3 +207,39 @@ func TestDocstringsAreNotCode(t *testing.T) {
 		t.Errorf("calledNames after a docstring: %v", got)
 	}
 }
+
+func TestMultilineSignaturesAndCalls(t *testing.T) {
+	src := "def pulse(bp):\n    bp.gpio(1).high()\n\ndef top(\n    bp,\n    n=3,\n):\n    pulse(\n        bp,\n    )\n"
+	got, err := Extract(src, "top")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Helpers) != 1 || got.Helpers[0] != "pulse" {
+		t.Errorf("helpers %v, want [pulse]", got.Helpers)
+	}
+}
+
+func TestATopLevelDefIsPreferredOverAMethod(t *testing.T) {
+	src := "class A:\n    def pulse(self, bp):\n        bp.gpio(2).high()\n\ndef pulse(bp):\n    bp.gpio(1).high()\n\ndef top(bp):\n    pulse(bp)\n"
+	got, err := Extract(src, "top")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Text, "bp.gpio(1).high()") || strings.Contains(got.Text, "self") {
+		t.Errorf("the method hid the top-level def:\n%s", got.Text)
+	}
+	if got.LineOffset != 4 {
+		t.Errorf("line offset %d, want 4 (the top-level pulse)", got.LineOffset)
+	}
+}
+
+func TestOnPodExamplesInDocstringsAreNotFunctions(t *testing.T) {
+	src := "\"\"\"Example:\n\n    @on_pod\n    def demo(bp):\n        pass\n\"\"\"\nfrom x import on_pod\n\n@on_pod\ndef real(bp):\n    pass\n"
+	names := OnPodFunctions(src)
+	if len(names) != 1 || names[0] != "real" {
+		t.Errorf("OnPodFunctions = %v, want [real]", names)
+	}
+	if _, err := Extract(src, "demo"); err == nil {
+		t.Errorf("a def inside a docstring was found")
+	}
+}

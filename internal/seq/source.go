@@ -59,7 +59,7 @@ var onPodRe = regexp.MustCompile(`^\s*@(?:[A-Za-z_][A-Za-z0-9_]*\.)*on_pod\b`)
 func OnPodFunctions(src string) []string {
 	var names []string
 	pending := false
-	for _, l := range strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n") {
+	for _, l := range codeLines(strings.ReplaceAll(src, "\r\n", "\n")) { // strings and comments blanked: a docstring's example is not a def
 		if onPodRe.MatchString(l) {
 			pending = true
 			continue
@@ -94,14 +94,24 @@ type def struct {
 	body        map[int]bool // column 0 comment lines inside the body, sent as empty lines
 }
 
-// findDef finds `def fn(` in lines at any indentation.
-func findDef(lines []string, fn string) (*def, error) {
+// findDef finds `def fn(` in lines (not in a string or comment). A def at indentation `prefer` wins (default: a
+// top-level one), so a method of the same name above it does not hide it; failing that, the first at any indentation.
+func findDef(lines []string, fn string, prefer ...string) (*def, error) {
+	want := ""
+	if len(prefer) > 0 {
+		want = prefer[0]
+	}
 	defRe := regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+` + regexp.QuoteMeta(fn) + `\s*\(`)
 	start, indent := -1, ""
-	for i, l := range lines {
+	for i, l := range codeLines(strings.Join(lines, "\n")) {
 		if m := defRe.FindStringSubmatch(l); m != nil {
-			start, indent = i, m[1]
-			break
+			if start < 0 {
+				start, indent = i, m[1]
+			}
+			if m[1] == want {
+				start, indent = i, m[1]
+				break
+			}
 		}
 	}
 	if start < 0 {
@@ -210,27 +220,44 @@ func Extract(src, fn string) (*Source, error) {
 
 var podParamRe = regexp.MustCompile(`^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*(?:(?:self|cls)\s*,\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
 
-// calledNames are the names called as name(pod, ...) in a def's text, in order, each once.
+// calledNames are the names called as name(pod, ...) in a def's text, in order, each once. Strings and comments are
+// blanked first, and a call or the def's signature may span lines.
 func calledNames(text string) []string {
-	m := podParamRe.FindStringSubmatch(text)
+	code := strings.Join(codeLines(text), "\n")
+	m := podParamRe.FindStringSubmatch(code)
 	if m == nil {
 		return nil
 	}
 	callRe := regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*` + regexp.QuoteMeta(m[1]) + `\s*[,)]`)
 	var names []string
 	seen := map[string]bool{}
-	for i, l := range codeLines(text) {
-		if i == 0 {
-			continue // the def line itself
-		}
-		for _, c := range callRe.FindAllStringSubmatch(l, -1) {
-			if !seen[c[1]] {
-				seen[c[1]] = true
-				names = append(names, c[1])
-			}
+	for _, c := range callRe.FindAllStringSubmatch(code[signatureEnd(code):], -1) {
+		if !seen[c[1]] {
+			seen[c[1]] = true
+			names = append(names, c[1])
 		}
 	}
 	return names
+}
+
+// signatureEnd is the index just after the def's signature in code: its parentheses closed (it may span lines), then
+// the rest of that line (the return annotation and the colon).
+func signatureEnd(code string) int {
+	depth, seen := 0, false
+	for i := 0; i < len(code); i++ {
+		switch code[i] {
+		case '(', '[', '{':
+			depth++
+			seen = true
+		case ')', ']', '}':
+			depth--
+		case '\n':
+			if seen && depth <= 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(code)
 }
 
 // codeLines returns the lines of a program's text with comments and the inside of strings blanked, so a call written in
@@ -295,7 +322,7 @@ func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
 				loop := append(append(sliceFrom(stack, name), d.name), name)
 				return fmt.Errorf("%s calls itself (%s): recursion is not supported in sequences; repeat with a for or while loop", name, strings.Join(loop, " -> "))
 			}
-			h, err := findDef(lines, name)
+			h, err := findDef(lines, name, seqDef.indent)
 			if err != nil || h.indent != seqDef.indent {
 				continue // a word of the language (the pod checks it), a method, or not in this file
 			}
@@ -425,7 +452,7 @@ var anyDefRe = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]
 
 func notFound(lines []string, fn string) error {
 	var names []string
-	for _, l := range lines {
+	for _, l := range codeLines(strings.Join(lines, "\n")) {
 		if m := anyDefRe.FindStringSubmatch(l); m != nil {
 			names = append(names, m[1])
 		}
