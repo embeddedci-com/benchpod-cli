@@ -235,3 +235,24 @@ func TestOnPodAboveAClassDoesNotMarkItsFirstMethod(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestAMethodsTopLevelHelperIsExtractedWithIt(t *testing.T) {
+	src := `def settle(bp):
+    bp.gpio(1).high()
+
+class Rig:
+    def settle(self, bp):
+        bp.gpio(9).high()
+
+    @on_pod
+    def run(self, bp):
+        settle(bp)
+`
+	s, err := Extract(src, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.Text, "def settle(bp)") || !strings.Contains(s.Text, "gpio(1)") || strings.Contains(s.Text, "gpio(9)") {
+		t.Fatalf("the top-level helper goes with the method:\n%s", s.Text)
+	}
+}

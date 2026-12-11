@@ -412,8 +412,8 @@ func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
 			if err != nil && strings.Contains(err.Error(), "is defined twice") {
 				return err
 			}
-			if err != nil || h.indent != seqDef.indent {
-				continue // a word of the language (the pod checks it), a method, or not in this file
+			if err != nil || (h.indent != seqDef.indent && h.scope != "") {
+				continue // a word of the language (the pod checks it), a def in another block, or not in this file
 			}
 			if h.start > seqDef.start {
 				return fmt.Errorf("%s is defined below %s: the pod takes the sequence as the last function, so define %s above %s in the file", name, seqDef.name, name, seqDef.name)
