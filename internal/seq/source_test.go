@@ -177,3 +177,61 @@ func TestExtractKeepsABackslashContinuationAtColumnZero(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+// L23: the same method name in two classes is not a function defined twice.
+func TestSameNameInTwoClassesIsNotDefinedTwice(t *testing.T) {
+	src := `class A:
+    @on_pod
+    def go(self, bp):
+        bp.gpio(1).high()
+
+class B:
+    def go(self, bp):
+        bp.gpio(2).high()
+`
+	s, err := Extract(src, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.Text, "gpio(1)") {
+		t.Errorf("the first def is the one named: %s", s.Text)
+	}
+}
+
+func TestTheSameNameTwiceInOneClassIsStillRefused(t *testing.T) {
+	src := "class A:\n    def go(self, bp):\n        pass\n\n    def go(self, bp):\n        pass\n"
+	if _, err := Extract(src, "go"); err == nil || !strings.Contains(err.Error(), "defined twice") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestATopLevelHelperIsNotHiddenByAMethodOfTheSameName(t *testing.T) {
+	lines := strings.Split(`def settle(bp):
+    bp.gpio(1).high()
+
+class Rig:
+    def settle(self, bp):
+        bp.gpio(9).high()
+
+    def run(self, bp):
+        settle(bp)
+`, "\n")
+	d, err := findDef(lines, "settle", "Rig")
+	if err != nil || d.indent != "" {
+		t.Fatalf("a bare call inside a method is the top-level function: %+v %v", d, err)
+	}
+	// a def inside a function sees its sibling, not the global of the same name
+	nested := strings.Split("def helper(bp):\n    pass\n\ndef outer(bp):\n    def helper(bp):\n        pass\n    def inner(bp):\n        helper(bp)\n", "\n")
+	d, err = findDef(nested, "helper", "outer()")
+	if err != nil || d.indent != "    " {
+		t.Fatalf("the sibling wins inside a function: %+v %v", d, err)
+	}
+}
+
+func TestOnPodAboveAClassDoesNotMarkItsFirstMethod(t *testing.T) {
+	src := "@on_pod\nclass Rig:\n    def first(self, bp):\n        pass\n\n@on_pod\ndef real(bp):\n    pass\n"
+	got := OnPodFunctions(src)
+	if len(got) != 1 || got[0] != "real" {
+		t.Fatalf("%v", got)
+	}
+}
