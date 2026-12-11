@@ -145,6 +145,10 @@ type Repeat struct {
 	OK     *bool  `json:"ok"`
 	RunID  int    `json:"run_id"`
 	Code   string `json:"code"`
+	// Message and Args are the refusal's detail when the pod's record of the first attempt has any (the line
+	// and step of a refused sequence run); today's firmware keeps the code only.
+	Message string         `json:"message"`
+	Args    map[string]any `json:"args"`
 }
 
 // parseRepeat returns the repeat reply in data, when req carried an id and data is one.
@@ -198,7 +202,13 @@ func Resending(ctx context.Context, req map[string]any, send Sender, addr string
 func ResolveRepeat(ctx context.Context, req map[string]any, rep *Repeat, send Sender, addr string) (json.RawMessage, error) {
 	cmd, _ := req["cmd"].(string)
 	if rep.OK != nil && !*rep.OK {
-		return nil, replyErrorAt(&reply{Status: "error", Code: rep.Code}, addr)
+		err := replyErrorAt(&reply{Status: "error", Code: rep.Code, Message: rep.Message, Args: rep.Args}, addr)
+		if len(rep.Args) == 0 && cmd == "sequence" {
+			// the pod's record of the first attempt is the code alone: say where the detail is, instead of
+			// printing a refusal that looks complete
+			err = &repeatedRefusal{err: err, msg: rep.Message}
+		}
+		return nil, err
 	}
 	if op, _ := req["op"].(string); cmd == "sequence" && op == "run" {
 		if rep.RunID <= 0 {
@@ -231,3 +241,21 @@ func ResolveRepeat(ctx context.Context, req map[string]any, rep *Repeat, send Se
 	}
 	return json.RawMessage("null"), nil
 }
+
+// repeatedRefusal is a refusal read from the pod's record of a request that was sent again after the link was lost:
+// the record keeps the code, not the line and step the first reply carried.
+type repeatedRefusal struct {
+	err error
+	msg string // the pod's message, when its record kept one
+}
+
+func (e *repeatedRefusal) Error() string {
+	msg := ""
+	if e.msg != "" {
+		msg = ": " + e.msg
+	}
+	return e.err.Error() + msg + " (this is the pod's record of the first attempt, which keeps the code" +
+		" without the line and step: `benchpod seq check` on the file shows them)"
+}
+
+func (e *repeatedRefusal) Unwrap() error { return e.err }

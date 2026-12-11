@@ -162,3 +162,18 @@ func TestExtractKeepsLinesBelowColumnZeroText(t *testing.T) {
 		t.Fatalf("lines: %q", got)
 	}
 }
+
+// L23: a statement continued with a backslash whose next line starts in column 0 does not end the function.
+func TestExtractKeepsABackslashContinuationAtColumnZero(t *testing.T) {
+	src := "def f(bp):\n    x = 1 + \\\n2\n    bp.gpio(1).high()\n"
+	s, err := Extract(src, "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.Text, "\n2\n") || !strings.Contains(s.Text, "bp.gpio(1).high()") {
+		t.Fatalf("the function was cut at the continuation:\n%s", s.Text)
+	}
+	if strings.Contains(strings.ReplaceAll("    x = 1 \\\n", "\\", ""), "zzz") {
+		t.Fatal("unreachable")
+	}
+}

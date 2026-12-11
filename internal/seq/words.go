@@ -25,7 +25,6 @@ func (e *WordError) Error() string { return e.Message }
 var (
 	prepareRe = regexp.MustCompile(`(?m)^(\s*with\s+)prepare(\s*\()`)
 	taskRe    = regexp.MustCompile(`(?m)^(\s*with\s+task\s*)\(`)
-	assertRe  = regexp.MustCompile(`^(\s*)assert\s+(.+?)\s*$`)
 )
 
 // Translate gives the text the pod's compiler reads for src.
@@ -36,17 +35,67 @@ func Translate(src string) (string, error) {
 	if err != nil {
 		return src, err
 	}
-	lines := strings.Split(src, "\n")
-	for i, l := range lines {
-		if m := assertRe.FindStringSubmatch(l); m != nil {
-			t, err := translateAssert(m[1], m[2], i+1)
-			if err != nil {
-				return src, err
-			}
-			lines[i] = t
+	return translateAsserts(src)
+}
+
+// assertStartRe finds an assert statement at the start of a line of code (comments and strings blanked).
+var assertStartRe = regexp.MustCompile(`^(\s*)assert(\s*)`)
+
+// bracketDelta is how much a line of code (strings and comments blanked) opens more brackets than it closes.
+func bracketDelta(code string) int {
+	d := 0
+	for i := 0; i < len(code); i++ {
+		switch code[i] {
+		case '(', '[', '{':
+			d++
+		case ')', ']', '}':
+			d--
 		}
 	}
-	return strings.Join(lines, "\n"), nil
+	return d
+}
+
+// translateAsserts rewrites each assert statement as check(...), without moving a line. The statement is found
+// on the code with strings and comments blanked (codeLines), so a comment after it, a # or a doubled space inside
+// its message and an assert inside a docstring are all read right; a statement that spans lines (an open bracket, or
+// a backslash at the end of a line) is one statement.
+func translateAsserts(src string) (string, error) {
+	lines := strings.Split(src, "\n")
+	code := codeLines(src)
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		m := assertStartRe.FindStringSubmatchIndex(code[i])
+		if m == nil || (m[5] == m[4] && !strings.HasPrefix(code[i][m[1]:], "(")) {
+			out = append(out, lines[i])
+			continue
+		}
+		last, depth := i, 0
+		for {
+			depth += bracketDelta(code[last])
+			cont := strings.HasSuffix(strings.TrimRight(code[last], " \t"), `\`)
+			if (depth > 0 || cont) && last+1 < len(lines) {
+				last++
+				continue
+			}
+			break
+		}
+		// the statement's text without its comments: each line cut where the blanked code ends
+		cut := make([]string, 0, last-i+1)
+		for k := i; k <= last; k++ {
+			cut = append(cut, strings.TrimRight(lines[k][:len(code[k])], " \t"))
+		}
+		text := strings.Join(cut, "\n")
+		t, err := translateAssert(code[i][m[2]:m[3]], text[m[1]:], i+1)
+		if err != nil {
+			return src, err
+		}
+		if extra := (last - i) - strings.Count(t, "\n"); extra > 0 {
+			t += strings.Repeat("\n", extra) // the line count stays the file's
+		}
+		out = append(out, t)
+		i = last
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 // closing finds the parenthesis that closes the one opened at src[open] (strings skipped); -1 if none.
@@ -77,8 +126,9 @@ func closing(src string, open int) int {
 }
 
 var (
-	joinKwRe   = regexp.MustCompile(`\bjoin\s*=`)
-	cancelKwRe = regexp.MustCompile(`\bcancel_at_end\s*=\s*(True|False)`)
+	joinKwRe    = regexp.MustCompile(`\bjoin\s*=`)
+	joinValueRe = regexp.MustCompile(`^\bjoin\s*=\s*(True|False)\b`)
+	cancelKwRe  = regexp.MustCompile(`\bcancel_at_end\s*=\s*(True|False)`)
 )
 
 func lineOf(src string, off int) (line, col int) {
@@ -97,20 +147,23 @@ func translateTasks(src string) (string, error) {
 			continue
 		}
 		args := src[open+1 : end]
-		if m := joinKwRe.FindStringIndex(args); m != nil {
-			l, c := lineOf(src, open+1+m[0])
-			return src, &WordError{Line: l, Col: c, Message: "task() has no join= keyword: a task waits for the body's end by default",
-				Fix: "write cancel_at_end=True to stop the task when the body ends"}
-		}
+		code := Code(args) // strings and comments blanked, same offsets: keywords are matched here, not in a string
 		var repl string
-		if m := cancelKwRe.FindStringSubmatchIndex(args); m != nil {
+		if m := joinKwRe.FindStringIndex(code); m != nil {
+			// join= is the pod compiler's own keyword: pass it on as written
+			if !joinValueRe.MatchString(args[m[0]:]) {
+				l, c := lineOf(src, open+1+m[0])
+				return src, &WordError{Line: l, Col: c, Message: "join= must be True or False"}
+			}
+			repl = args
+		} else if m := cancelKwRe.FindStringSubmatchIndex(code); m != nil {
 			val := "True"
 			if args[m[2]:m[3]] == "True" {
 				val = "False"
 			}
 			repl = args[:m[0]] + "join=" + val + args[m[1]:]
-		} else if strings.Contains(args, "cancel_at_end") {
-			l, c := lineOf(src, open+1+strings.Index(args, "cancel_at_end"))
+		} else if strings.Contains(code, "cancel_at_end") {
+			l, c := lineOf(src, open+1+strings.Index(code, "cancel_at_end"))
 			return src, &WordError{Line: l, Col: c, Message: "cancel_at_end= must be True or False"}
 		} else if strings.TrimSpace(args) == "" {
 			repl = args + "join=True"
@@ -152,10 +205,6 @@ func topComma(s string) int {
 }
 
 func translateAssert(indent, rest string, line int) (string, error) {
-	// a trailing comment is not part of the statement
-	if i := strings.Index(rest, "  #"); i >= 0 {
-		rest = strings.TrimSpace(rest[:i])
-	}
 	if i := topComma(rest); i >= 0 {
 		msg := strings.TrimSpace(rest[i+1:])
 		if len(msg) < 2 || (msg[0] != '"' && msg[0] != '\'') {

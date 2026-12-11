@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -370,6 +371,9 @@ func runSeqCheckOn(g *globalFlags, target string, jsonOut, onPod bool, out io.Wr
 	if err := requireSeqPrint(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
 		return err
 	}
+	if err := requireSeqNew(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.effectiveTimeout(seqCompileTimeout))
 	defer cancel()
 	info, err := seq.Compile(ctx, c, src, true)
@@ -414,15 +418,37 @@ func seqWiring(g *globalFlags, warn io.Writer) (map[string]any, error) {
 		return nil, nil
 	}
 	w := loadPodWiring(g, warn)
-	m := wiringNames(w)
+	m := seqWiringMap(w)
 	if len(m) == 0 {
-		fmt.Fprintf(warn, "Warning: wiring profile %s names no pins; the sequence can use channel numbers only\n", g.wiringProfile)
-		return nil, nil
+		// A run with no wiring uses the pod's default profile: not the one named here. Say so instead of
+		// running the sequence against another bench setup.
+		return nil, usageErrorf("wiring profile %s names no pins, supply or UART: the run would use the pod's default profile instead of it; "+
+			"drop --wiring-profile to use the default on purpose, or add the pins to the profile", g.wiringProfile)
 	}
 	if b, _ := json.Marshal(m); len(b) > 480 {
 		return nil, usageErrorf("wiring profile %s has too many pin names to send with a run (%d bytes of 480)", g.wiringProfile, len(b))
 	}
 	return m, nil
+}
+
+// seqWiringMap is what a run takes from a profile, as the Python SDK sends it (wiring_map): the pin names, the
+// supply, and uart_baud when the profile wires a UART pin or sets another baud.
+func seqWiringMap(w *podWiring) map[string]any {
+	m := wiringNames(w)
+	if w == nil {
+		return m
+	}
+	if s := w.supply(); s != "" {
+		m["supply"] = s
+	}
+	baud := 115200
+	if w.UartBaud != nil {
+		baud = *w.UartBaud
+	}
+	if w.UartRx != nil || w.UartTx != nil || baud != 115200 {
+		m["uart_baud"] = strconv.Itoa(baud)
+	}
+	return m
 }
 
 // wiringNames lists a profile's roles and signal names with their LA channel.
@@ -517,11 +543,11 @@ func requireSeqWait(c seq.Commander, limit time.Duration, what string) error {
 // flowRe finds the control flow and serial waits that need sequence_flow (features revision 35): if, for, while at the
 // start of a line, a deadline block, break and continue, and the UART and CAN waits. A polled bp.wait_for needs it
 // too (usesPolledWait).
-var flowRe = regexp.MustCompile(`(?m)^\s*(if|for|while|break|continue)\b|\bwith\s+deadline\(|\buart\.wait_for\(|\bcan\.wait_for\(`)
+var flowRe = regexp.MustCompile(`(?m)^\s*(if|for|while|break|continue)\b|\bwith\s+deadline\s*\(|\buart\.wait_for\s*\(|\bcan\.wait_for\s*\(`)
 
 // waitForRe finds bp.wait_for( calls (any name for bp, not bp.uart / bp.can): group 1 is the receiver's
 // first character, so a receiver after a dot (uart.wait_for) is left out.
-var waitForRe = regexp.MustCompile(`(^|[^.\w])\w+\.wait_for\(`)
+var waitForRe = regexp.MustCompile(`(^|[^.\w])\w+\.wait_for\s*\(`)
 
 // edgeWaitArgRe says a wait_for call waits for an edge (sequence_wait): rising(pin), falling(pin), edge(pin)
 // as the first argument, or the edge= keyword. Any other bp.wait_for is a polled condition (sequence_flow).
@@ -529,6 +555,7 @@ var edgeWaitArgRe = regexp.MustCompile(`^\s*(rising|falling|edge)\s*\(|\bedge\s*
 
 // usesPolledWait says src has a polled bp.wait_for(condition, ...), which needs sequence_flow.
 func usesPolledWait(text string) bool {
+	text = seq.Code(text)
 	for _, loc := range waitForRe.FindAllStringIndex(text, -1) {
 		if !edgeWaitArgRe.MatchString(callArgs(text[loc[1]:])) {
 			return true
@@ -567,6 +594,7 @@ func callArgs(rest string) string {
 
 // usesFlow names the first construct of src that needs sequence_flow, "" when none.
 func usesFlow(text string) string {
+	text = seq.Code(text) // a comment or a string that mentions `if` or `deadline(` is not control flow
 	m := flowRe.FindStringSubmatch(text)
 	if m == nil {
 		if usesPolledWait(text) {
@@ -639,12 +667,69 @@ func requireSeqPrint(c seq.Commander, limit time.Duration, src *seq.Source) erro
 	return nil
 }
 
-var taskRe = regexp.MustCompile(`\bwith\s+task\(`)
+// newSeqFeatures are the 4.1.0 constructs with a features-table gate of their own: fault sets (revision 39), stimulus
+// (40, and 41 for a DAC output) and a capture step (42). Found on the code, not on comments or strings.
+var (
+	faultSetRe    = regexp.MustCompile(`\bwith\s+fault_set\s*\(|(^|[^.\w])fault_set\s*\(`)
+	stimulusRe    = regexp.MustCompile(`(^|[^.\w])stimulus\s*\(`)
+	captureStepRe = regexp.MustCompile(`\w+\.capture\s*\(`)
+	dacTargetRe   = regexp.MustCompile(`^\s*["'](3v3|5v|12v|cal1)["']`)
+)
+
+// seqNeeds is a construct of the program that needs one feature of the pod's features table.
+type seqNeeds struct{ feature, what, rev, fix string }
+
+// newSeqNeeds lists the 4.1.0 constructs src uses that have a gate of their own.
+func newSeqNeeds(src *seq.Source) []seqNeeds {
+	code := seq.Code(src.Text)
+	var out []seqNeeds
+	if faultSetRe.MatchString(code) {
+		out = append(out, seqNeeds{"sequence_faults", "`with fault_set(...)`", "39", "write the sequence without fault sets"})
+	}
+	if locs := stimulusRe.FindAllStringIndex(code, -1); len(locs) > 0 {
+		out = append(out, seqNeeds{"sequence_stimulus", "`stimulus(...)`", "40", "write the sequence without a stimulus"})
+		for _, loc := range locs {
+			// the target is a string: read it from the text, at the same offset as in the code
+			if dacTargetRe.MatchString(src.Text[loc[1]:]) {
+				out = append(out, seqNeeds{"sequence_stimulus_dac", "`stimulus(...)` on a DAC output", "41", "use a stimulus on an emulated sensor, or none"})
+				break
+			}
+		}
+	}
+	if captureStepRe.MatchString(code) {
+		out = append(out, seqNeeds{"sequence_capture_step", "`bp.capture(...)` as a step", "42", "use the capture= option of the run instead"})
+	}
+	return out
+}
+
+// requireSeqNew refuses ahead when src uses a 4.1.0 construct (fault sets, stimulus, a capture step) and the pod's
+// features table lacks it: an older pod's compiler would refuse the source with a code of its own. A status that
+// cannot be read is not a reason to stop.
+func requireSeqNew(c seq.Commander, limit time.Duration, src *seq.Source) error {
+	needs := newSeqNeeds(src)
+	if len(needs) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	raw, err := c.Command(ctx, features.StatusRequest())
+	if err != nil {
+		return nil
+	}
+	for _, n := range needs {
+		if ok, err := features.Has(raw, n.feature); err == nil && !ok {
+			return &updatePodError{msg: fmt.Sprintf("%s needs pod firmware with %s (features revision %s): update the pod with `benchpod flash-self`, or %s", n.what, n.feature, n.rev, n.fix)}
+		}
+	}
+	return nil
+}
+
+var taskRe = regexp.MustCompile(`\bwith\s+task\s*\(`)
 
 // requireSeqTasks refuses ahead when the source has a `with task(...)` block and the pod's features table has no
 // sequence_tasks (revision 37). A status that cannot be read is not a reason to stop.
 func requireSeqTasks(c seq.Commander, limit time.Duration, text string) error {
-	if !taskRe.MatchString(text) {
+	if !taskRe.MatchString(seq.Code(text)) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -682,10 +767,11 @@ func requireSeqTiming(c seq.Commander, limit time.Duration, require string) erro
 
 // safetyRe finds what needs sequence_safety (features revision 36) in a program: a safe_state block, a monitor
 // and a max_duration limit.
-var safetyRe = regexp.MustCompile(`\bwith\s+safe_state\(|\bmonitor\(|\bmax_duration\s*=`)
+var safetyRe = regexp.MustCompile(`\bwith\s+safe_state\s*\(|\bmonitor\s*\(|\bmax_duration\s*=`)
 
 // usesSafety names the first construct of src that needs sequence_safety, "" when none.
 func usesSafety(text string) string {
+	text = seq.Code(text)
 	m := safetyRe.FindString(text)
 	switch {
 	case m == "":
@@ -781,6 +867,9 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		return err
 	}
 	if err := requireSeqPrint(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
+		return err
+	}
+	if err := requireSeqNew(c, g.effectiveTimeout(seqCompileTimeout), src); err != nil {
 		return err
 	}
 	if opts.HasTiming() {
