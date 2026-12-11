@@ -117,6 +117,13 @@ func findDef(lines []string, fn string, prefer ...string) (*def, error) {
 	if start < 0 {
 		return nil, notFound(lines, fn)
 	}
+	// the pod refuses a function defined twice (Python would keep the last, findDef the first): refuse it here too
+	for i, l := range codeLines(strings.Join(lines, "\n")) {
+		if m := defRe.FindStringSubmatch(l); m != nil && m[1] == indent && i != start {
+			return nil, fmt.Errorf("line %d: the function `%s` is defined twice (also at line %d): rename one of them",
+				max(i, start)+1, fn, min(i, start)+1)
+		}
+	}
 	end := start + 1
 	// a signature can span lines: read to the closing parenthesis before looking at indentation
 	var st scanState

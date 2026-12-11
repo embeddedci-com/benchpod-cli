@@ -243,3 +243,15 @@ func TestOnPodExamplesInDocstringsAreNotFunctions(t *testing.T) {
 		t.Errorf("a def inside a docstring was found")
 	}
 }
+
+func TestAHelperDefinedTwiceIsRefused(t *testing.T) {
+	src := "def pulse(bp):\n    bp.gpio(1).high()\n\ndef pulse(bp):\n    bp.gpio(2).high()\n\ndef top(bp):\n    pulse(bp)\n"
+	_, err := Extract(src, "top")
+	if err == nil || !strings.Contains(err.Error(), "the function `pulse` is defined twice") || !strings.Contains(err.Error(), "line 4") {
+		t.Fatalf("want the pod's refusal naming line 4, got %v", err)
+	}
+	// a method of the same name at another indentation is not a duplicate
+	if _, err := Extract("class A:\n    def pulse(self, bp):\n        pass\n\ndef pulse(bp):\n    bp.gpio(1).high()\n\ndef top(bp):\n    pulse(bp)\n", "top"); err != nil {
+		t.Fatal(err)
+	}
+}
