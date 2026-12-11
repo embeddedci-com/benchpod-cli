@@ -496,13 +496,63 @@ func requireSeqWait(c seq.Commander, limit time.Duration, what string) error {
 }
 
 // flowRe finds the control flow and serial waits that need sequence_flow (features revision 35): if, for, while at the
-// start of a line, a deadline block, break and continue, and the UART and CAN waits.
+// start of a line, a deadline block, break and continue, and the UART and CAN waits. A polled bp.wait_for needs it
+// too (usesPolledWait).
 var flowRe = regexp.MustCompile(`(?m)^\s*(if|for|while|break|continue)\b|\bwith\s+deadline\(|\buart\.wait_for\(|\bcan\.wait_for\(`)
+
+// waitForRe finds bp.wait_for( calls (any name for bp, not bp.uart / bp.can): group 1 is the receiver's
+// first character, so a receiver after a dot (uart.wait_for) is left out.
+var waitForRe = regexp.MustCompile(`(^|[^.\w])\w+\.wait_for\(`)
+
+// edgeWaitArgRe says a wait_for call waits for an edge (sequence_wait): rising(pin), falling(pin), edge(pin)
+// as the first argument, or the edge= keyword. Any other bp.wait_for is a polled condition (sequence_flow).
+var edgeWaitArgRe = regexp.MustCompile(`^\s*(rising|falling|edge)\s*\(|\bedge\s*=`)
+
+// usesPolledWait says src has a polled bp.wait_for(condition, ...), which needs sequence_flow.
+func usesPolledWait(text string) bool {
+	for _, loc := range waitForRe.FindAllStringIndex(text, -1) {
+		if !edgeWaitArgRe.MatchString(callArgs(text[loc[1]:])) {
+			return true
+		}
+	}
+	return false
+}
+
+// callArgs is the text of a call's arguments: rest starts after the opening parenthesis and the result
+// stops at the matching closing one (or the end). Parentheses inside string literals are skipped.
+func callArgs(rest string) string {
+	depth := 0
+	var quote byte
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		switch {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth == 0 {
+				return rest[:i]
+			}
+			depth--
+		}
+	}
+	return rest
+}
 
 // usesFlow names the first construct of src that needs sequence_flow, "" when none.
 func usesFlow(text string) string {
 	m := flowRe.FindStringSubmatch(text)
 	if m == nil {
+		if usesPolledWait(text) {
+			return "a polled `bp.wait_for(condition)`"
+		}
 		return ""
 	}
 	switch {

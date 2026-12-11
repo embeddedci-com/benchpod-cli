@@ -45,7 +45,7 @@ func TestSeqTableShowsIterationsDeadlinesWaitsAndTruncation(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"ITER", "deadline ran out, waited 5.000 ms", "UART bytes seen at 850.5 us, waited 849.5 us",
-		"after a decision", "bounded: 3 runs of 1 step",
+		"after a decision", "bounded: 1000 runs of 1 step", // per_step's total, not the 3 listed
 		"2 occurrences at the end did not fit the reply",
 		"900 occurrences are not listed", "step 1: x 1000, 0 faults, late 0.9 / 2.0 / 4.1 us",
 		"late decisions: 2, worst 35.5 us",
@@ -107,6 +107,13 @@ func TestSeqFlowAndSerialWaitsNeedTheFeature(t *testing.T) {
 	for src, want := range map[string]string{
 		"    with deadline(1 * ms):\n": "deadline", "    bp.uart.wait_for(b'x', timeout=1)\n": "uart.wait_for",
 		"    bp.can.wait_for(1, timeout=1)\n": "can.wait_for", "    if x:\n": "`if`", "    pass\n": "",
+		// a polled wait needs sequence_flow; an edge wait only sequence_wait
+		"    bp.wait_for(bp.gpio(\"ACK\").read() == 1, timeout=1 * ms, every=100 * us)\n":   "polled",
+		"    pod.wait_for(ready(), timeout=1 * ms)\n":                                       "polled",
+		"    bp.wait_for(rising(\"ACK\"), timeout=1 * ms)\n":                                "",
+		"    bp.wait_for(edge(4), timeout=1 * ms)\n":                                        "",
+		"    bp.wait_for('A(CK', edge=\"rising\", timeout=1 * ms)\n":                        "",
+		"    bp.wait_for(falling(\"LA7\"), timeout=1)\n    bp.wait_for(x > 2, timeout=1)\n": "polled",
 	} {
 		got := usesFlow(src)
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
@@ -144,4 +151,15 @@ func sentCompile(f *seqFake) bool {
 		}
 	}
 	return false
+}
+
+// A polled bp.wait_for(condition) needs sequence_flow: a pod with sequence_wait only is refused before anything is sent.
+func TestSeqPolledWaitForNeedsSequenceFlow(t *testing.T) {
+	f := &seqFake{result: seqFlowResult, status: `{"features_rev":34}`}
+	useSeqFake(t, f)
+	p := writeSeqFile(t, "def poll(bp):\n    bp.wait_for(bp.gpio(\"ACK\").read() == 1, timeout=5 * ms, every=100 * us)\n")
+	err := runSeqCheck(&globalFlags{}, p+"::poll", false, &bytes.Buffer{})
+	if exitCode(err) != exitUpdatePod || !strings.Contains(err.Error(), "sequence_flow") || sentCompile(f) {
+		t.Fatalf("exit %d: %v (compile sent: %v)", exitCode(err), err, sentCompile(f))
+	}
 }
