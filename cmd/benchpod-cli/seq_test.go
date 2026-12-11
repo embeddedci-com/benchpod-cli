@@ -241,7 +241,8 @@ func TestSeqCheckJSONError(t *testing.T) {
 func TestSeqUsageErrors(t *testing.T) {
 	useSeqFake(t, &seqFake{})
 	p := writeSeqFile(t, seqPulseFile)
-	for _, target := range []string{p, p + "::missing", p + "::"} {
+	noDecorator := writeSeqFile(t, "def a(bp):\n    pass\n")
+	for _, target := range []string{noDecorator, p + "::missing", p + "::"} {
 		err := runSeqCheck(&globalFlags{}, target, false, &bytes.Buffer{})
 		if exitCode(err) != exitUsage {
 			t.Errorf("%s: exit %d: %v", target, exitCode(err), err)

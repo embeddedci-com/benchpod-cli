@@ -1048,6 +1048,18 @@
       "firmware": "next",
       "board": "any",
       "docs": "API.md#request-ids"
+    },
+    "sequence_calls": {
+      "rev": 45,
+      "firmware": "next",
+      "board": "any",
+      "docs": "API.md#calling-functions"
+    },
+    "sequence_print": {
+      "rev": 46,
+      "firmware": "next",
+      "board": "any",
+      "docs": "API.md#printing"
     }
   }
 }

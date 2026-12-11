@@ -5,6 +5,7 @@ package seq
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -15,19 +16,33 @@ import (
 // MaxSourceBytes is the largest source the pod compiles.
 const MaxSourceBytes = 16 * 1024
 
-// Source is one function ready for the pod's compile.
+// Source is one sequence ready for the pod's compile: its function, and the functions of the file it calls.
 type Source struct {
-	Text string // the def and its body, dedented; it ends with a newline
-	// LineOffset is the def's line number in the file minus one: sent as line_offset, so the pod's
-	// line numbers are the file's.
+	Text string // the defs, dedented, helpers first and the sequence last; it ends with a newline
+	// LineOffset is the first def's line number in the file minus one: sent as line_offset, so the pod's
+	// line numbers are the file's (the functions keep their own file lines; the gaps between them are blank).
 	LineOffset int
+	// Name is the sequence's function.
+	Name string
+	// Helpers are the functions the sequence calls (and they call), in file order; none for a lone function.
+	Helpers []string
 }
 
-// SplitTarget splits "file.py::func" at the last "::".
+// MaxFunctions and MaxCallDepth are what the pod's compiler allows (firmware API.md, "Calling functions").
+const (
+	MaxFunctions = 8
+	MaxCallDepth = 3
+)
+
+// SplitTarget splits "file.py::func" at the last "::". Without "::" it is just a file and fn is "": the
+// caller picks the file's one @on_pod function (OnPodFunctions).
 func SplitTarget(target string) (file, fn string, err error) {
 	i := strings.LastIndex(target, "::")
+	if i < 0 && target != "" {
+		return target, "", nil
+	}
 	if i <= 0 || i+2 >= len(target) {
-		return "", "", fmt.Errorf("%q is not FILE.py::FUNCTION", target)
+		return "", "", fmt.Errorf("%q is not FILE.py or FILE.py::FUNCTION", target)
 	}
 	fn = target[i+2:]
 	if !identRe.MatchString(fn) {
@@ -38,11 +53,49 @@ func SplitTarget(target string) (file, fn string, err error) {
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Extract finds `def fn(` in src at any indentation and returns that def and its indented body,
-// dedented. A decorator line above the def (@on_pod, @on_pod(...)) is left out.
-func Extract(src, fn string) (*Source, error) {
-	src = strings.ReplaceAll(src, "\r\n", "\n")
-	lines := strings.Split(src, "\n")
+var onPodRe = regexp.MustCompile(`^\s*@(?:[A-Za-z_][A-Za-z0-9_]*\.)*on_pod\b`)
+
+// OnPodFunctions lists the functions of src decorated with @on_pod (or @on_pod(...), @benchpod.on_pod), in file order.
+func OnPodFunctions(src string) []string {
+	var names []string
+	pending := false
+	for _, l := range strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n") {
+		if onPodRe.MatchString(l) {
+			pending = true
+			continue
+		}
+		if m := anyDefRe.FindStringSubmatch(l); m != nil {
+			if pending {
+				names = append(names, m[1])
+			}
+			pending = false
+		}
+	}
+	return names
+}
+
+// DefaultFunction is the function `benchpod seq ... FILE.py` runs: the file's one @on_pod function.
+func DefaultFunction(src string) (string, error) {
+	names := OnPodFunctions(src)
+	switch len(names) {
+	case 1:
+		return names[0], nil
+	case 0:
+		return "", errors.New("the file has no @on_pod function: name the function as FILE.py::FUNCTION")
+	}
+	return "", fmt.Errorf("the file has %d @on_pod functions (%s): name one as FILE.py::FUNCTION", len(names), strings.Join(names, ", "))
+}
+
+// def is one function in a file: its lines [start, last] and the indentation of its def.
+type def struct {
+	name        string
+	start, last int
+	indent      string
+	body        map[int]bool // column 0 comment lines inside the body, sent as empty lines
+}
+
+// findDef finds `def fn(` in lines at any indentation.
+func findDef(lines []string, fn string) (*def, error) {
 	defRe := regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+` + regexp.QuoteMeta(fn) + `\s*\(`)
 	start, indent := -1, ""
 	for i, l := range lines {
@@ -63,7 +116,7 @@ func Extract(src, fn string) (*Source, error) {
 		end++
 	}
 	last := end - 1
-	body := map[int]bool{} // column 0 comment lines inside the body, sent as empty lines
+	body := map[int]bool{}
 	for ; end < len(lines); end++ {
 		l := lines[end]
 		if st.open() {
@@ -90,27 +143,205 @@ func Extract(src, fn string) (*Source, error) {
 		st.scan(l)
 		last = end
 	}
+	return &def{name: fn, start: start, last: last, indent: indent, body: body}, nil
+}
+
+// text is the def's lines, dedented, without trailing blank lines, ending with a newline.
+func (d *def) text(lines []string) string {
 	var b strings.Builder
-	for i := start; i <= last; i++ {
-		if body[i] {
+	for i := d.start; i <= d.last; i++ {
+		if d.body[i] {
 			b.WriteByte('\n')
 			continue
 		}
-		b.WriteString(strings.TrimPrefix(lines[i], indent))
+		b.WriteString(strings.TrimPrefix(lines[i], d.indent))
 		b.WriteByte('\n')
 	}
-	text := strings.TrimRight(b.String(), " \t\n") + "\n"
-	text, err := Translate(text)
+	return strings.TrimRight(b.String(), " \t\n") + "\n"
+}
+
+// Extract finds `def fn(` in src at any indentation and returns that def and its indented body,
+// dedented, with the functions of the file it calls (as `f(bp, ...)`, and the ones they call) above it. A
+// decorator line above a def (@on_pod, @on_pod(...)) is left out.
+func Extract(src, fn string) (*Source, error) {
+	src = strings.ReplaceAll(src, "\r\n", "\n")
+	lines := strings.Split(src, "\n")
+	seqDef, err := findDef(lines, fn)
+	if err != nil {
+		return nil, err
+	}
+	helpers, err := collectHelpers(lines, seqDef)
+	if err != nil {
+		return nil, err
+	}
+	var text string
+	first := seqDef.start
+	if len(helpers) == 0 {
+		text = seqDef.text(lines)
+	} else {
+		parts := append(helpers, seqDef) // helpers are in file order, all above the sequence
+		first = parts[0].start
+		var b strings.Builder
+		cur := first
+		for _, p := range parts {
+			b.WriteString(strings.Repeat("\n", p.start-cur))
+			t := p.text(lines)
+			b.WriteString(t)
+			cur = p.start + strings.Count(t, "\n")
+		}
+		text = b.String()
+	}
+	text, err = Translate(text)
 	if err != nil {
 		if we, ok := err.(*WordError); ok {
-			return nil, &SourceWordError{WordError: we, LineOffset: start}
+			return nil, &SourceWordError{WordError: we, LineOffset: first}
 		}
 		return nil, err
 	}
 	if len(text) > MaxSourceBytes {
 		return nil, fmt.Errorf("%s is %d bytes: the pod takes at most %d; split it into shorter sequences", fn, len(text), MaxSourceBytes)
 	}
-	return &Source{Text: text, LineOffset: start}, nil
+	src2 := &Source{Text: text, LineOffset: first, Name: fn}
+	for _, h := range helpers {
+		src2.Helpers = append(src2.Helpers, h.name)
+	}
+	return src2, nil
+}
+
+var podParamRe = regexp.MustCompile(`^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*(?:(?:self|cls)\s*,\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
+
+// calledNames are the names called as name(pod, ...) in a def's text, in order, each once.
+func calledNames(text string) []string {
+	m := podParamRe.FindStringSubmatch(text)
+	if m == nil {
+		return nil
+	}
+	callRe := regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*` + regexp.QuoteMeta(m[1]) + `\s*[,)]`)
+	var names []string
+	seen := map[string]bool{}
+	for i, l := range strings.Split(text, "\n") {
+		if i == 0 {
+			continue // the def line itself
+		}
+		for _, c := range callRe.FindAllStringSubmatch(stripComment(l), -1) {
+			if !seen[c[1]] {
+				seen[c[1]] = true
+				names = append(names, c[1])
+			}
+		}
+	}
+	return names
+}
+
+// stripComment drops a trailing # comment and blanks the inside of one-line strings, so a call written in either
+// is not taken for a call.
+func stripComment(l string) string {
+	out := []byte(l)
+	var q byte
+	for i := 0; i < len(l); i++ {
+		c := l[i]
+		switch {
+		case q != 0:
+			if c == '\\' && i+1 < len(l) {
+				out[i], out[i+1] = ' ', ' '
+				i++
+			} else if c == q {
+				q = 0
+			} else {
+				out[i] = ' '
+			}
+		case c == '"' || c == '\'':
+			q = c
+		case c == '#':
+			return string(out[:i])
+		}
+	}
+	return string(out)
+}
+
+// collectHelpers finds the defs the sequence calls, and the ones they call, in file order. It refuses what the pod
+// would (recursion, too many functions, calls too deep) and helpers that cannot share one source with the sequence.
+func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
+	found := map[string]*def{}
+	calls := map[string][]string{}
+	var visit func(d *def, stack []string) error
+	visit = func(d *def, stack []string) error {
+		var called []string
+		for _, name := range calledNames(d.text(lines)) {
+			if name == d.name || contains(stack, name) {
+				loop := append(append(sliceFrom(stack, name), d.name), name)
+				return fmt.Errorf("%s calls itself (%s): recursion is not supported in sequences; repeat with a for or while loop", name, strings.Join(loop, " -> "))
+			}
+			h, err := findDef(lines, name)
+			if err != nil || h.indent != seqDef.indent {
+				continue // a word of the language (the pod checks it), a method, or not in this file
+			}
+			if h.start > seqDef.start {
+				return fmt.Errorf("%s is defined below %s: the pod takes the sequence as the last function, so define %s above %s in the file", name, seqDef.name, name, seqDef.name)
+			}
+			called = append(called, name)
+			if found[name] != nil {
+				continue
+			}
+			found[name] = h
+			if err := visit(h, append(stack, d.name)); err != nil {
+				return err
+			}
+		}
+		calls[d.name] = called
+		return nil
+	}
+	if err := visit(seqDef, nil); err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	if len(found)+1 > MaxFunctions {
+		return nil, fmt.Errorf("%s reaches %d other functions: a source holds at most %d functions in all (the pod's limit); merge some of them", seqDef.name, len(found), MaxFunctions)
+	}
+	if d := callDepth(seqDef.name, calls); d > MaxCallDepth {
+		return nil, fmt.Errorf("the calls under %s go %d deep: the pod takes at most %d levels of calls; write one of the functions where it is called", seqDef.name, d, MaxCallDepth)
+	}
+	out := make([]*def, 0, len(found))
+	for _, h := range found {
+		out = append(out, h)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].start < out[j].start })
+	for i := 1; i < len(out); i++ {
+		if out[i].start <= out[i-1].last {
+			return nil, fmt.Errorf("%s overlaps %s in the file", out[i].name, out[i-1].name)
+		}
+	}
+	return out, nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func sliceFrom(list []string, s string) []string {
+	for i, x := range list {
+		if x == s {
+			return append([]string(nil), list[i:]...)
+		}
+	}
+	return nil
+}
+
+func callDepth(name string, calls map[string][]string) int {
+	deepest := 0
+	for _, c := range calls[name] {
+		if d := 1 + callDepth(c, calls); d > deepest {
+			deepest = d
+		}
+	}
+	return deepest
 }
 
 // SourceWordError is a WordError with the def's position in the file, so the message can say FILE:LINE:COL.
@@ -224,4 +455,17 @@ func ParseValue(v string) any {
 		return f
 	}
 	return v
+}
+
+var printRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])(?:print|log)\s*\(`)
+
+// UsesPrint reports a print(...) or log(...) call in a program's text (it needs the pod's sequence_print feature),
+// with the line of the first one; 0 when there is none.
+func UsesPrint(text string) int {
+	for i, l := range strings.Split(text, "\n") {
+		if printRe.MatchString(stripComment(l)) {
+			return i + 1
+		}
+	}
+	return 0
 }

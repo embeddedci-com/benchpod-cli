@@ -89,7 +89,7 @@ func TestSplitTarget(t *testing.T) {
 	if err != nil || f != "dir/a.py" || fn != "boot" {
 		t.Fatal(f, fn, err)
 	}
-	for _, bad := range []string{"a.py", "a.py::", "::f", "a.py::f g"} {
+	for _, bad := range []string{"", "a.py::", "::f", "a.py::f g"} {
 		if _, _, err := SplitTarget(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
