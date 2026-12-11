@@ -330,6 +330,9 @@ func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
 				return fmt.Errorf("%s calls itself (%s): recursion is not supported in sequences; repeat with a for or while loop", name, strings.Join(loop, " -> "))
 			}
 			h, err := findDef(lines, name, seqDef.indent)
+			if err != nil && strings.Contains(err.Error(), "is defined twice") {
+				return err
+			}
 			if err != nil || h.indent != seqDef.indent {
 				continue // a word of the language (the pod checks it), a method, or not in this file
 			}
