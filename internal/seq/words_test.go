@@ -65,3 +65,16 @@ func TestTranslateAssertCommentsStringsAndContinuations(t *testing.T) {
 		t.Error("a line moved")
 	}
 }
+
+func TestTranslateTaskKeywordsInsideStrings(t *testing.T) {
+	src := "def f(bp):\n    with task(name=\"join=x\"):\n        sleep(1 * ms)\n    with task(name=\"cancel_at_end\"):\n        sleep(1 * ms)\n"
+	got, err := Translate(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`with task(name="join=x", join=True):`, `with task(name="cancel_at_end", join=True):`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+}

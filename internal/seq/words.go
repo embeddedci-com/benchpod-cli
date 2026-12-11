@@ -147,22 +147,23 @@ func translateTasks(src string) (string, error) {
 			continue
 		}
 		args := src[open+1 : end]
+		code := Code(args) // strings and comments blanked, same offsets: keywords are matched here, not in a string
 		var repl string
-		if m := joinKwRe.FindStringIndex(args); m != nil {
+		if m := joinKwRe.FindStringIndex(code); m != nil {
 			// join= is the pod compiler's own keyword: pass it on as written
 			if !joinValueRe.MatchString(args[m[0]:]) {
 				l, c := lineOf(src, open+1+m[0])
 				return src, &WordError{Line: l, Col: c, Message: "join= must be True or False"}
 			}
 			repl = args
-		} else if m := cancelKwRe.FindStringSubmatchIndex(args); m != nil {
+		} else if m := cancelKwRe.FindStringSubmatchIndex(code); m != nil {
 			val := "True"
 			if args[m[2]:m[3]] == "True" {
 				val = "False"
 			}
 			repl = args[:m[0]] + "join=" + val + args[m[1]:]
-		} else if strings.Contains(args, "cancel_at_end") {
-			l, c := lineOf(src, open+1+strings.Index(args, "cancel_at_end"))
+		} else if strings.Contains(code, "cancel_at_end") {
+			l, c := lineOf(src, open+1+strings.Index(code, "cancel_at_end"))
 			return src, &WordError{Line: l, Col: c, Message: "cancel_at_end= must be True or False"}
 		} else if strings.TrimSpace(args) == "" {
 			repl = args + "join=True"
