@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,24 @@ func TestSeqWiringProfileWithNoPinsAndTheSupplyAndBaud(t *testing.T) {
 	w = &podWiring{Supply: &sup}
 	if m, err := seqWiring(g, &bytes.Buffer{}); err != nil || m["supply"] != "external" || m["uart_baud"] != nil {
 		t.Fatalf("supply only: %v %v", m, err)
+	}
+}
+
+func TestSeqGatesAllowSpaceBeforeTheParenthesis(t *testing.T) {
+	for _, c := range []struct {
+		re  *regexp.Regexp
+		src string
+	}{
+		{faultSetRe, `    with fault_set ("bad"):`},
+		{stimulusRe, `    stimulus ("t1.temp", data([0], [20]))`},
+		{captureStepRe, `    bp.capture (la=[13])`},
+		{taskRe, `    with task ("w"):`},
+		{safetyRe, `    with safe_state ():`},
+		{flowRe, `    with deadline (10 * ms):`},
+		{waitForRe, `    bp.wait_for (rising(3))`},
+	} {
+		if !c.re.MatchString(c.src) {
+			t.Errorf("%s does not match %q", c.re, c.src)
+		}
 	}
 }

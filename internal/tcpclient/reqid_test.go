@@ -320,17 +320,22 @@ func TestResolveRepeatKeepsTheRefusalDetail(t *testing.T) {
 	withArgs := &Repeat{Repeat: true, State: "done", OK: &no, Code: "BP0100", Args: map[string]any{"line": 7, "step": 2}}
 	_, err := ResolveRepeat(testContext(t), req, withArgs, nil, "")
 	var pe *PodError
-	if !errors.As(err, &pe) || pe.Code != "BP0100" || pe.Args["line"] != 7 || strings.Contains(err.Error(), "code only") {
+	if !errors.As(err, &pe) || pe.Code != "BP0100" || pe.Args["line"] != 7 || strings.Contains(err.Error(), "keeps the code") {
 		t.Fatalf("with detail: %v", err)
 	}
 	bare := &Repeat{Repeat: true, State: "done", OK: &no, Code: "BP0100"}
 	_, err = ResolveRepeat(testContext(t), req, bare, nil, "")
-	if !HasCode(err, "BP0100") || !strings.Contains(err.Error(), "code only") || !strings.Contains(err.Error(), "seq check") {
+	if !HasCode(err, "BP0100") || !strings.Contains(err.Error(), "keeps the code") || !strings.Contains(err.Error(), "seq check") {
 		t.Fatalf("without detail: %v", err)
+	}
+	msgOnly := &Repeat{Repeat: true, State: "done", OK: &no, Code: "BP0100", Message: "step 2 would be refused"}
+	_, err = ResolveRepeat(testContext(t), req, msgOnly, nil, "")
+	if !HasCode(err, "BP0100") || !strings.Contains(err.Error(), "keeps the code") || !strings.Contains(err.Error(), "step 2 would be refused") {
+		t.Fatalf("message without args: %v", err)
 	}
 	// other commands keep their plain refusal
 	_, err = ResolveRepeat(testContext(t), map[string]any{"cmd": "bad"}, bare, nil, "")
-	if !HasCode(err, "BP0100") || strings.Contains(err.Error(), "code only") {
+	if !HasCode(err, "BP0100") || strings.Contains(err.Error(), "keeps the code") {
 		t.Fatalf("other command: %v", err)
 	}
 }

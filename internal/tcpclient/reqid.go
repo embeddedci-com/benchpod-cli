@@ -206,7 +206,7 @@ func ResolveRepeat(ctx context.Context, req map[string]any, rep *Repeat, send Se
 		if len(rep.Args) == 0 && cmd == "sequence" {
 			// the pod's record of the first attempt is the code alone: say where the detail is, instead of
 			// printing a refusal that looks complete
-			err = &repeatedRefusal{err: err}
+			err = &repeatedRefusal{err: err, msg: rep.Message}
 		}
 		return nil, err
 	}
@@ -244,11 +244,18 @@ func ResolveRepeat(ctx context.Context, req map[string]any, rep *Repeat, send Se
 
 // repeatedRefusal is a refusal read from the pod's record of a request that was sent again after the link was lost:
 // the record keeps the code, not the line and step the first reply carried.
-type repeatedRefusal struct{ err error }
+type repeatedRefusal struct {
+	err error
+	msg string // the pod's message, when its record kept one
+}
 
 func (e *repeatedRefusal) Error() string {
-	return e.err.Error() + " (this is the pod's record of the first attempt, which keeps the code only: " +
-		"`benchpod seq check` on the file shows the line and step)"
+	msg := ""
+	if e.msg != "" {
+		msg = ": " + e.msg
+	}
+	return e.err.Error() + msg + " (this is the pod's record of the first attempt, which keeps the code" +
+		" without the line and step: `benchpod seq check` on the file shows them)"
 }
 
 func (e *repeatedRefusal) Unwrap() error { return e.err }

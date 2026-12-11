@@ -543,11 +543,11 @@ func requireSeqWait(c seq.Commander, limit time.Duration, what string) error {
 // flowRe finds the control flow and serial waits that need sequence_flow (features revision 35): if, for, while at the
 // start of a line, a deadline block, break and continue, and the UART and CAN waits. A polled bp.wait_for needs it
 // too (usesPolledWait).
-var flowRe = regexp.MustCompile(`(?m)^\s*(if|for|while|break|continue)\b|\bwith\s+deadline\(|\buart\.wait_for\(|\bcan\.wait_for\(`)
+var flowRe = regexp.MustCompile(`(?m)^\s*(if|for|while|break|continue)\b|\bwith\s+deadline\s*\(|\buart\.wait_for\s*\(|\bcan\.wait_for\s*\(`)
 
 // waitForRe finds bp.wait_for( calls (any name for bp, not bp.uart / bp.can): group 1 is the receiver's
 // first character, so a receiver after a dot (uart.wait_for) is left out.
-var waitForRe = regexp.MustCompile(`(^|[^.\w])\w+\.wait_for\(`)
+var waitForRe = regexp.MustCompile(`(^|[^.\w])\w+\.wait_for\s*\(`)
 
 // edgeWaitArgRe says a wait_for call waits for an edge (sequence_wait): rising(pin), falling(pin), edge(pin)
 // as the first argument, or the edge= keyword. Any other bp.wait_for is a polled condition (sequence_flow).
@@ -670,9 +670,9 @@ func requireSeqPrint(c seq.Commander, limit time.Duration, src *seq.Source) erro
 // newSeqFeatures are the 4.1.0 constructs with a features-table gate of their own: fault sets (revision 39), stimulus
 // (40, and 41 for a DAC output) and a capture step (42). Found on the code, not on comments or strings.
 var (
-	faultSetRe    = regexp.MustCompile(`\bwith\s+fault_set\(|(^|[^.\w])fault_set\(`)
-	stimulusRe    = regexp.MustCompile(`(^|[^.\w])stimulus\(`)
-	captureStepRe = regexp.MustCompile(`\w+\.capture\(`)
+	faultSetRe    = regexp.MustCompile(`\bwith\s+fault_set\s*\(|(^|[^.\w])fault_set\s*\(`)
+	stimulusRe    = regexp.MustCompile(`(^|[^.\w])stimulus\s*\(`)
+	captureStepRe = regexp.MustCompile(`\w+\.capture\s*\(`)
 	dacTargetRe   = regexp.MustCompile(`^\s*["'](3v3|5v|12v|cal1)["']`)
 )
 
@@ -724,7 +724,7 @@ func requireSeqNew(c seq.Commander, limit time.Duration, src *seq.Source) error 
 	return nil
 }
 
-var taskRe = regexp.MustCompile(`\bwith\s+task\(`)
+var taskRe = regexp.MustCompile(`\bwith\s+task\s*\(`)
 
 // requireSeqTasks refuses ahead when the source has a `with task(...)` block and the pod's features table has no
 // sequence_tasks (revision 37). A status that cannot be read is not a reason to stop.
@@ -767,7 +767,7 @@ func requireSeqTiming(c seq.Commander, limit time.Duration, require string) erro
 
 // safetyRe finds what needs sequence_safety (features revision 36) in a program: a safe_state block, a monitor
 // and a max_duration limit.
-var safetyRe = regexp.MustCompile(`\bwith\s+safe_state\(|\bmonitor\(|\bmax_duration\s*=`)
+var safetyRe = regexp.MustCompile(`\bwith\s+safe_state\s*\(|\bmonitor\s*\(|\bmax_duration\s*=`)
 
 // usesSafety names the first construct of src that needs sequence_safety, "" when none.
 func usesSafety(text string) string {
