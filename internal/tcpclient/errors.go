@@ -182,6 +182,7 @@ var codeKinds = map[string]RefusalKind{
 	"BP0118": Refused,        // seq_timeline_stopped
 	"BP0119": Refused,        // seq_timeline_gap
 	"BP0120": Refused,        // seq_timeline_full
+	"BP0121": Refused,        // seq_timeline_option
 }
 
 // CodeKind is the kind of a refusal code; ok is false for a code the table does not have.
