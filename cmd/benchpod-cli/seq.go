@@ -912,6 +912,12 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	}
 	opts.ProgHash = info.ProgHash
 	res, err := seq.Run(context.Background(), c, opts)
+	if err != nil && opts.ProgHash != "" && isNoProgram(err) && !retryAfterNoProgram(err) {
+		// The connection was lost while the run was starting and the request was sent again; the pod now has no
+		// program (it may have restarted). The first copy may have run: compiling and running again could start
+		// the sequence a second time.
+		return seqErr("seq run", file, fmt.Errorf("the connection was lost while the run was starting, and the pod then said it has no program (it may have restarted): the run was not started again, because it may already have run once. Check `benchpod seq status`, then run it again: %w", err))
+	}
 	if err != nil && opts.ProgHash != "" && isNoProgram(err) {
 		// The pod holds one program for every client: the web app, an MCP session or another connection compiled
 		// another one since this compile. Compile again and run it once more.
@@ -954,6 +960,10 @@ func seqVerdictExit(r *seq.Result) error {
 	}
 	return &silentExit{code: exitError}
 }
+
+// retryAfterNoProgram says a BP0106 refusal may be answered by compiling and running once more: only when the
+// run request went out once. After a resend a copy may have run already, so the user decides.
+func retryAfterNoProgram(err error) bool { return isNoProgram(err) && !tcpclient.WasResent(err) }
 
 // isNoProgram says the pod refused the run with BP0106: the program it holds is not the one named by prog_hash.
 func isNoProgram(err error) bool {

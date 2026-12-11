@@ -2,6 +2,7 @@ package tcpclient
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -337,5 +338,42 @@ func TestResolveRepeatKeepsTheRefusalDetail(t *testing.T) {
 	_, err = ResolveRepeat(testContext(t), map[string]any{"cmd": "bad"}, bare, nil, "")
 	if !HasCode(err, "BP0100") || strings.Contains(err.Error(), "keeps the code") {
 		t.Fatalf("other command: %v", err)
+	}
+}
+
+// L24: a refusal that answers a request sent again is marked, so a caller does not start the action a second time.
+func TestAnAnswerToAResentRequestIsMarkedResent(t *testing.T) {
+	fastResends(t)
+	refusal := &PodError{Cmd: "sequence", Code: "BP0106"}
+	calls := 0
+	send := func(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+		calls++
+		if calls == 1 {
+			return nil, MarkConnectionLost(errors.New("EOF"))
+		}
+		return nil, refusal
+	}
+	_, err := Resending(testContext(t), map[string]any{"cmd": "sequence", "req_id": "a"}, send, "x")
+	if pe, ok := AsPodError(err); !ok || pe.Code != "BP0106" || !WasResent(err) {
+		t.Fatalf("err %v, pod error %v, resent %v", err, ok, WasResent(err))
+	}
+}
+
+func TestAnAnswerToARequestSentOnceIsNotMarkedResent(t *testing.T) {
+	refusal := &PodError{Cmd: "sequence", Code: "BP0106"}
+	send := func(ctx context.Context, req map[string]any) (json.RawMessage, error) { return nil, refusal }
+	_, err := Resending(testContext(t), map[string]any{"cmd": "sequence", "req_id": "a"}, send, "x")
+	if err == nil || WasResent(err) {
+		t.Fatalf("err %v resent %v", err, WasResent(err))
+	}
+}
+
+func TestARepeatReplyRefusalIsMarkedResent(t *testing.T) {
+	send := func(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+		return json.RawMessage(`{"repeat":true,"ok":false,"code":"BP0106"}`), nil
+	}
+	_, err := Resending(testContext(t), map[string]any{"cmd": "sequence", "op": "run", "req_id": "a"}, send, "x")
+	if pe, ok := AsPodError(err); !ok || pe.Code != "BP0106" || !WasResent(err) {
+		t.Fatalf("err %v", err)
 	}
 }

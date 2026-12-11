@@ -53,6 +53,8 @@ func SplitTarget(target string) (file, fn string, err error) {
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+var classRe = regexp.MustCompile(`^\s*class\s+[A-Za-z_][A-Za-z0-9_]*\s*[(:]`)
+
 var onPodRe = regexp.MustCompile(`^\s*@(?:[A-Za-z_][A-Za-z0-9_]*\.)*on_pod\b`)
 
 // OnPodFunctions lists the functions of src decorated with @on_pod (or @on_pod(...), @benchpod.on_pod), in file order.
@@ -62,6 +64,10 @@ func OnPodFunctions(src string) []string {
 	for _, l := range codeLines(strings.ReplaceAll(src, "\r\n", "\n")) { // strings and comments blanked: a docstring's example is not a def
 		if onPodRe.MatchString(l) {
 			pending = true
+			continue
+		}
+		if classRe.MatchString(l) {
+			pending = false // a decorator on a class is not one on the first method inside it
 			continue
 		}
 		if m := anyDefRe.FindStringSubmatch(l); m != nil {
@@ -91,37 +97,96 @@ type def struct {
 	name        string
 	start, last int
 	indent      string
+	scope       string       // the blocks around it ("" at the top of the file)
 	body        map[int]bool // column 0 comment lines inside the body, sent as empty lines
 }
 
-// findDef finds `def fn(` in lines (not in a string or comment). A def at indentation `prefer` wins (default: a
-// top-level one), so a method of the same name above it does not hide it; failing that, the first at any indentation.
+// defScopes gives, for each line that opens a def or a class, the names of the blocks around it (an outer class or
+// def, by indentation), joined with dots: "" at the top of the file, "Rig" for a method of class Rig, "f()" for a
+// def inside the function f.
+func defScopes(code []string) map[int]string {
+	type open struct {
+		indent int
+		name   string
+	}
+	var stack []open
+	out := map[int]string{}
+	for i, l := range code {
+		m := scopeRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		w := len(m[1])
+		for len(stack) > 0 && stack[len(stack)-1].indent >= w {
+			stack = stack[:len(stack)-1]
+		}
+		names := make([]string, len(stack))
+		for k, o := range stack {
+			names[k] = o.name
+		}
+		out[i] = strings.Join(names, ".")
+		name := m[2]
+		if !strings.HasPrefix(strings.TrimSpace(l), "class") {
+			name += "()" // a def: its names are visible to the defs inside it, a class's are not
+		}
+		stack = append(stack, open{w, name})
+	}
+	return out
+}
+
+// inClass says the innermost block of scope is a class: a bare name called there does not see the class's defs.
+func inClass(scope string) bool {
+	return scope != "" && !strings.HasSuffix(scope, "()")
+}
+
+var scopeRe = regexp.MustCompile(`^(\s*)(?:(?:async\s+)?def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\s*[(:]`)
+
+// findDef finds `def fn(` in lines (not in a string or comment). A def in the scope `prefer` wins (default: the top
+// level of the file), so a method of the same name does not hide a function; failing that, a top-level one, then the
+// first anywhere. The pod refuses a function defined twice, so does this, for two defs in the same scope.
 func findDef(lines []string, fn string, prefer ...string) (*def, error) {
 	want := ""
 	if len(prefer) > 0 {
 		want = prefer[0]
 	}
 	defRe := regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+` + regexp.QuoteMeta(fn) + `\s*\(`)
-	start, indent := -1, ""
-	for i, l := range codeLines(strings.Join(lines, "\n")) {
+	code := codeLines(strings.Join(lines, "\n"))
+	scopes := defScopes(code)
+	type cand struct {
+		line   int
+		indent string
+		scope  string
+	}
+	var cands []cand
+	for i, l := range code {
 		if m := defRe.FindStringSubmatch(l); m != nil {
-			if start < 0 {
-				start, indent = i, m[1]
-			}
-			if m[1] == want {
-				start, indent = i, m[1]
+			cands = append(cands, cand{i, m[1], scopes[i]})
+		}
+	}
+	if len(cands) == 0 {
+		return nil, notFound(lines, fn)
+	}
+	pick := cands[0]
+	for _, rank := range []func(cand) bool{
+		func(c cand) bool { return c.scope == want && !inClass(want) },
+		func(c cand) bool { return c.scope == "" },
+	} {
+		found := false
+		for _, c := range cands {
+			if rank(c) {
+				pick, found = c, true
 				break
 			}
 		}
+		if found {
+			break
+		}
 	}
-	if start < 0 {
-		return nil, notFound(lines, fn)
-	}
-	// the pod refuses a function defined twice (Python would keep the last, findDef the first): refuse it here too
-	for i, l := range codeLines(strings.Join(lines, "\n")) {
-		if m := defRe.FindStringSubmatch(l); m != nil && m[1] == indent && i != start {
+	start, indent := pick.line, pick.indent
+	for _, c := range cands {
+		if c.scope == pick.scope && c.indent == indent && c.line != start {
 			return nil, fmt.Errorf("line %d: the function `%s` is defined twice (also at line %d): rename one of them",
-				max(i, start)+1, fn, min(i, start)+1)
+				max(c.line, start)+1, fn, min(c.line, start)+1)
 		}
 	}
 	end := start + 1
@@ -160,7 +225,7 @@ func findDef(lines []string, fn string, prefer ...string) (*def, error) {
 		st.scan(l)
 		last = end
 	}
-	return &def{name: fn, start: start, last: last, indent: indent, body: body}, nil
+	return &def{name: fn, start: start, last: last, indent: indent, scope: pick.scope, body: body}, nil
 }
 
 // text is the def's lines, dedented, without trailing blank lines, ending with a newline.
@@ -343,12 +408,12 @@ func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
 				loop := append(append(sliceFrom(stack, name), d.name), name)
 				return fmt.Errorf("%s calls itself (%s): recursion is not supported in sequences; repeat with a for or while loop", name, strings.Join(loop, " -> "))
 			}
-			h, err := findDef(lines, name, seqDef.indent)
+			h, err := findDef(lines, name, seqDef.scope)
 			if err != nil && strings.Contains(err.Error(), "is defined twice") {
 				return err
 			}
-			if err != nil || h.indent != seqDef.indent {
-				continue // a word of the language (the pod checks it), a method, or not in this file
+			if err != nil || (h.indent != seqDef.indent && h.scope != "") {
+				continue // a word of the language (the pod checks it), a def in another block, or not in this file
 			}
 			if h.start > seqDef.start {
 				return fmt.Errorf("%s is defined below %s: the pod takes the sequence as the last function, so define %s above %s in the file", name, seqDef.name, name, seqDef.name)
