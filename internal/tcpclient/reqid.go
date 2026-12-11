@@ -187,10 +187,17 @@ func Resending(ctx context.Context, req map[string]any, send Sender, addr string
 				return nil, lost(fmt.Errorf("%v: no answer after %d tries (request id %v); it is unknown whether the pod got the command: %w",
 					req["cmd"], attempt+1, req["req_id"], ErrUnacknowledged))
 			}
+			if attempt > 0 {
+				err = &resentError{err: err}
+			}
 			return nil, err
 		}
 		if rep, ok := parseRepeat(req, data); ok {
-			return ResolveRepeat(ctx, req, rep, send, addr)
+			d, err := ResolveRepeat(ctx, req, rep, send, addr)
+			if err != nil {
+				err = &resentError{err: err}
+			}
+			return d, err
 		}
 		return data, nil
 	}
@@ -259,3 +266,17 @@ func (e *repeatedRefusal) Error() string {
 }
 
 func (e *repeatedRefusal) Unwrap() error { return e.err }
+
+// resentError marks a failure of a request that was sent again after the connection was lost (or that the pod
+// answered with a repeat reply): an earlier copy may have reached the pod and run.
+type resentError struct{ err error }
+
+func (e *resentError) Error() string { return e.err.Error() }
+func (e *resentError) Unwrap() error { return e.err }
+
+// WasResent says err is the answer to a request that was sent more than once, so a copy of it may have run
+// already. A caller that would start the same action again (a retry after a refusal) must not.
+func WasResent(err error) bool {
+	var r *resentError
+	return errors.As(err, &r)
+}

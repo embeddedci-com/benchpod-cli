@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 )
 
 // L26: the 4.1.0 constructs have their own feature gates, found on code and not on comments or strings.
@@ -101,5 +105,19 @@ func TestSeqGatesAllowSpaceBeforeTheParenthesis(t *testing.T) {
 		if !c.re.MatchString(c.src) {
 			t.Errorf("%s does not match %q", c.re, c.src)
 		}
+	}
+}
+
+func TestNoProgramIsNotRetriedAfterAResend(t *testing.T) {
+	refusal := &tcpclient.PodError{Cmd: "sequence", Code: "BP0106"}
+	if !retryAfterNoProgram(refusal) {
+		t.Error("a BP0106 answer to a request sent once is retried")
+	}
+	_, err := tcpclient.Resending(context.Background(), map[string]any{"cmd": "sequence", "op": "run", "req_id": "a"},
+		func(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+			return json.RawMessage(`{"repeat":true,"ok":false,"code":"BP0106"}`), nil
+		}, "x")
+	if retryAfterNoProgram(err) {
+		t.Errorf("a BP0106 answer that came as a repeat reply must not start the run again: %v", err)
 	}
 }
