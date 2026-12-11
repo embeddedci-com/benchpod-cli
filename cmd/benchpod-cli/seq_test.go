@@ -429,9 +429,9 @@ func TestSeqScheduleConflictAndLevelRefusalAreSourceErrorsAtTheLine(t *testing.T
 		want string
 	}{
 		{"BP0110", map[string]any{"step": 1.0, "line": 6.0, "other": 0.0, "resource": "fpga", "detail": "1 us after step 0"},
-			p + ":6: Step 1 (line 6) collides with step 0 on fpga: 1 us after step 0 (BP0110)\n  fix: leave more time between the two steps, or run with --allow-overlap"},
+			p + ":6: Two steps need fpga at the same time (line 6): 1 us after step 0 (BP0110)\n  fix: leave more time between the two steps, or run with --allow-overlap"},
 		{"BP0111", map[string]any{"step": 2.0, "line": 8.0, "level": "best_effort", "required": "bounded", "detail": "adc_read is not split"},
-			p + ":8: Step 2 (line 8) would run best_effort, the program requires bounded: adc_read is not split (BP0111)\n  fix: use a command that runs bounded, or run without --require"},
+			p + ":8: Step 2 (line 8) would run best_effort, the program requires bounded: adc_read is not split (BP0111)\n  fix: follow the fix in the error (a bounded or hard command, more time around the step), or run without --require"},
 	} {
 		useSeqFake(t, &seqFake{runErr: tcpclient.RefusalError("", c.code, c.args)})
 		err := runSeqRun(&globalFlags{}, p+"::pulse", seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
