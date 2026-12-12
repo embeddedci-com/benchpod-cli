@@ -282,3 +282,32 @@ func TestASameClassMethodIsNotTakenAsAHelper(t *testing.T) {
 		t.Fatalf("the sibling def is a helper: %+v %v", s, err)
 	}
 }
+
+// A method of the sequence's class that shares a helper's name and comes first in the file does not hide the
+// top-level helper: findDef never prefers a class scope (a bare name does not reach it), so the top-level def is found.
+func TestATopLevelHelperBelowASameNamedMethodIsStillExtracted(t *testing.T) {
+	src := `class Rig:
+    def settle(self, bp):
+        bp.gpio(9).high()
+
+def settle(bp):
+    bp.gpio(1).high()
+
+class Bench:
+    @on_pod
+    def run(self, bp):
+        settle(bp)
+`
+	s, err := Extract(src, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Helpers) != 1 || !strings.Contains(s.Text, "gpio(1)") || strings.Contains(s.Text, "gpio(9)") {
+		t.Fatalf("the top-level helper was dropped (%v):\n%s", s.Helpers, s.Text)
+	}
+	// the same with the method in the sequence's own class, before the top-level def
+	src3 := "class Rig:\n    def settle(self, bp):\n        bp.gpio(9).high()\n\n    @on_pod\n    def run(self, bp):\n        settle(bp)\n\ndef settle(bp):\n    bp.gpio(1).high()\n"
+	if _, err := Extract(src3, "run"); err == nil || !strings.Contains(err.Error(), "defined below") {
+		t.Fatalf("a top-level helper below the sequence is refused as before: %v", err)
+	}
+}
