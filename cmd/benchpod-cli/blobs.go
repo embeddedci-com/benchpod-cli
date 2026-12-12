@@ -114,8 +114,13 @@ func fetchBlob(ctx context.Context, src blobSource, e blobEntry) ([]byte, error)
 	return data, nil
 }
 
-// blobsToInstall picks the manifest entries a pod lacks: its slot is empty or holds something
-// else. force installs every blob the manifest has.
+// blobsToInstall picks the manifest entries a pod lacks: its slot is empty, holds something else,
+// or holds a blob the firmware would not run. force installs every blob the manifest has.
+//
+// Matching SHA-256 and size are not enough on their own (#158): the pod installs a dev build whose
+// xip_seq bytes were identical to the release's, reported no reason to act, and then refused every
+// sequence with BP0108 until the slot was written again. The pod's own state is the verdict, so a
+// slot it does not report "ok" goes in again even when the hash matches.
 func blobsToInstall(m blobsManifest, slots []serialconsole.BlobSlot, force bool) []blobEntry {
 	have := map[string]serialconsole.BlobSlot{}
 	for _, s := range slots {
@@ -130,7 +135,10 @@ func blobsToInstall(m blobsManifest, slots []serialconsole.BlobSlot, force bool)
 		if !ok {
 			continue // a slot this firmware does not know
 		}
-		if force || !strings.EqualFold(s.SHA256, e.SHA256) || s.Size != e.Size {
+		// #158: only "ok" means the firmware will run what the slot holds; "unknown" is a build
+		// that expects nothing in particular there. A slot the pod does not report ok goes in
+		// again even when its bytes match, because the hash cannot see a slot the firmware refuses.
+		if force || s.State != "ok" || !strings.EqualFold(s.SHA256, e.SHA256) || s.Size != e.Size {
 			out = append(out, e)
 		}
 	}

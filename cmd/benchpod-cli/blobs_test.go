@@ -64,6 +64,26 @@ func TestBlobsToInstall(t *testing.T) {
 	}
 }
 
+// #158: a slot whose bytes match the manifest is still reinstalled when the pod does not report it
+// "ok", because the firmware would not run what it holds (a dev build's xip_seq, BP0108).
+func TestBlobsToInstallReinstallsASlotThePodDoesNotReportOK(t *testing.T) {
+	m := blobsManifest{Blobs: []blobEntry{
+		{Name: "xip_seq", File: "blob-xip_seq.bin", Size: 10, SHA256: "aa"},
+		{Name: "gw0", File: "blob-gw0.bin", Size: 10, SHA256: "bb"},
+	}}
+	slots := []serialconsole.BlobSlot{
+		{Name: "xip_seq", State: "unknown", Size: 10, SHA256: "AA"}, // same bytes, firmware expects nothing there
+		{Name: "gw0", State: "ok", Size: 10, SHA256: "BB"},
+	}
+	got := blobsToInstall(m, slots, false)
+	if len(got) != 1 || got[0].Name != "xip_seq" {
+		t.Fatalf("to install: %+v, want only xip_seq (a matching hash on a slot the pod does not report ok)", got)
+	}
+	if n := len(blobsToInstall(m, slots, true)); n != 2 {
+		t.Fatalf("force installs %d, want 2", n)
+	}
+}
+
 func TestBlobSourceForFirmware(t *testing.T) {
 	if s := blobSourceForFirmware("stm32h563/build/bench_pod_stm32.bin", "", ""); s.base != "stm32h563/build/blobs" {
 		t.Fatalf("local build: %s", s.base)
