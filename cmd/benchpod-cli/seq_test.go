@@ -719,6 +719,14 @@ func TestSeqCheckOfflineNeedsNoPod(t *testing.T) {
 	}
 }
 
+func TestSeqCheckSuggestsAMisspelledArgument(t *testing.T) {
+	p := writeSeqFile(t, "@on_pod\ndef f(bp):\n    bp.gpio(3).pulse(widht_us=10 * ms)\n")
+	err := runSeqCheckOn(&globalFlags{}, p, false, false, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "did you mean `width`?") {
+		t.Fatalf("the fix has no suggestion: %v", err)
+	}
+}
+
 func TestSeqCheckTranslatesTheSDKWords(t *testing.T) {
 	p := writeSeqFile(t, "def f(bp):\n    with prepare():\n        bp.power_on('3v3')\n    with task(name=\"hb\"):\n        bp.gpio(3).high()\n    assert 1 < 2, \"ok\"\n")
 	if err := runSeqCheckOn(&globalFlags{}, p+"::f", false, false, &bytes.Buffer{}); err != nil {

@@ -606,6 +606,7 @@ func Locate(err error) (Location, bool) {
 	} else if e, ok := errcatalog.Lookup(pe.Code); ok {
 		l.Fix = strings.TrimSpace(errcatalog.Fill(e.Fix["cli"], pe.Args))
 	}
+	l.Fix = ArgHint(l.Message, l.Fix)
 	if l.Line == 0 && !l.IsCompileError() {
 		return Location{}, false
 	}

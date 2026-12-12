@@ -139,6 +139,13 @@ func inClass(scope string) bool {
 	return scope != "" && !strings.HasSuffix(scope, "()")
 }
 
+// visibleFrom says a bare call in seq (or a helper extracted with it) reaches h, as Python resolves the name: a
+// top-level def, or a def in the same function as seq. A method is never reached by a bare name, not even from
+// another method of its class (that is self.name(...)).
+func visibleFrom(h, seq *def) bool {
+	return h.scope == "" || (h.scope == seq.scope && !inClass(h.scope))
+}
+
 var scopeRe = regexp.MustCompile(`^(\s*)(?:(?:async\s+)?def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\s*[(:]`)
 
 // findDef finds `def fn(` in lines (not in a string or comment). A def in the scope `prefer` wins (default: the top
@@ -412,8 +419,8 @@ func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
 			if err != nil && strings.Contains(err.Error(), "is defined twice") {
 				return err
 			}
-			if err != nil || (h.indent != seqDef.indent && h.scope != "") {
-				continue // a word of the language (the pod checks it), a def in another block, or not in this file
+			if err != nil || !visibleFrom(h, seqDef) {
+				continue // a word of the language (the pod checks it), a def in another block or a method, or not in this file
 			}
 			if h.start > seqDef.start {
 				return fmt.Errorf("%s is defined below %s: the pod takes the sequence as the last function, so define %s above %s in the file", name, seqDef.name, name, seqDef.name)
