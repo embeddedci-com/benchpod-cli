@@ -656,11 +656,11 @@ func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose b
 				if w := widthNote(s.WidthUS); w != "" {
 					notes = append(notes, w)
 				}
-				rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
+				rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s", s.Line, secName(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
 					usF(s.MeasuredUS, false), usF(s.ErrorUS, true), strings.Join(notes, ", ")), "\t"))
 				continue
 			}
-			rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s", s.Line, dash(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", ")), "\t"))
+			rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s", s.Line, secName(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", ")), "\t"))
 		}
 		rightAlign(rows, "PLANNED", "ISSUED", "LATE", "MEASURED", "ERROR")
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
@@ -708,7 +708,7 @@ func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose b
 		fmt.Fprintf(w, "check %s:%d: %s: %s\n", file, c.Line, state, c.Message)
 	}
 	for _, p := range r.Prints {
-		where := p.Sec
+		where := secName(p.Sec)
 		if p.Sec == "task" {
 			where = fmt.Sprintf("task %d", p.Task)
 		}
@@ -980,6 +980,14 @@ func (r *Result) renderCapture(w io.Writer) {
 	if c.Error != nil {
 		fmt.Fprintf(w, "capture error: %s: %s\n", c.Error.Reason, c.Error.Message)
 	}
+}
+
+// secName is a section as the SDK names it: the pod's `setup` is `prepare` (`with prepare():`).
+func secName(sec string) string {
+	if sec == "setup" {
+		return "prepare"
+	}
+	return dash(sec)
 }
 
 func dash(s string) string {

@@ -256,3 +256,29 @@ class Rig:
 		t.Fatalf("the top-level helper goes with the method:\n%s", s.Text)
 	}
 }
+
+// L23: a bare call from a method does not reach a method of the same class (Python needs self.name there), so the
+// method is not sent along as a helper when no top-level def has the name.
+func TestASameClassMethodIsNotTakenAsAHelper(t *testing.T) {
+	src := `class Rig:
+    def settle(self, bp):
+        bp.gpio(9).high()
+
+    @on_pod
+    def run(self, bp):
+        settle(bp)
+`
+	s, err := Extract(src, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(s.Text, "def settle") || strings.Contains(s.Text, "gpio(9)") || len(s.Helpers) != 0 {
+		t.Fatalf("the method went along as a helper (%v):\n%s", s.Helpers, s.Text)
+	}
+	// a def nested in the same function is still found
+	nested := "def outer(bp):\n    def helper(bp):\n        bp.gpio(1).high()\n    def inner(bp):\n        helper(bp)\n"
+	s, err = Extract(nested, "inner")
+	if err != nil || len(s.Helpers) != 1 || s.Helpers[0] != "helper" {
+		t.Fatalf("the sibling def is a helper: %+v %v", s, err)
+	}
+}

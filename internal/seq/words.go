@@ -226,3 +226,58 @@ func PodWords(text string) string {
 	r := strings.NewReplacer("`with setup():`", "`with prepare():`", "with setup()", "with prepare()", "setup()", "prepare()")
 	return r.Replace(text)
 }
+
+var (
+	badArgRe  = regexp.MustCompile("has no argument `(\\w+)`")
+	argListRe = regexp.MustCompile(`^its arguments: ([\w, ]+)$`)
+)
+
+// ArgHint adds "did you mean `width`?" to the fix of a misspelled argument when the pod's compiler only
+// listed the command's arguments: it suggests a name only within a few edits, where the SDK takes the
+// closest name by difflib's ratio (0.6 or more). The same rule here, so both say the same.
+func ArgHint(message, fix string) string {
+	m := badArgRe.FindStringSubmatch(message)
+	l := argListRe.FindStringSubmatch(strings.TrimSpace(fix))
+	if m == nil || l == nil {
+		return fix
+	}
+	best, score := "", 0.6
+	for _, a := range strings.Split(l[1], ",") {
+		a = strings.TrimSpace(a)
+		if r := similarity(m[1], a); a != "" && a != m[1] && r >= score {
+			best, score = a, r
+		}
+	}
+	if best == "" {
+		return fix
+	}
+	return "did you mean `" + best + "`? " + fix
+}
+
+// similarity is difflib.SequenceMatcher(None, a, b).ratio(): 2 * matches / (len(a) + len(b)), the matches
+// found as the longest common block, then the same on each side of it.
+func similarity(a, b string) float64 {
+	if len(a)+len(b) == 0 {
+		return 1
+	}
+	return 2 * float64(matching(a, b)) / float64(len(a)+len(b))
+}
+
+func matching(a, b string) int {
+	ai, bj, k := 0, 0, 0
+	for i := range a {
+		for j := range b {
+			n := 0
+			for i+n < len(a) && j+n < len(b) && a[i+n] == b[j+n] {
+				n++
+			}
+			if n > k {
+				ai, bj, k = i, j, n
+			}
+		}
+	}
+	if k == 0 {
+		return 0
+	}
+	return k + matching(a[:ai], b[:bj]) + matching(a[ai+k:], b[bj+k:])
+}

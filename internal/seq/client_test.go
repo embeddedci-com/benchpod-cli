@@ -344,6 +344,23 @@ func TestSecondInterruptGivesUp(t *testing.T) {
 	}
 }
 
+func TestRenderNamesThePrepareSection(t *testing.T) {
+	raw := `{"ok":true,"run_id":4,"status":"done","steps":[
+	 {"i":0,"line":5,"cmd":"power_on","sec":"setup","ok":true,"ran":true},
+	 {"i":1,"line":8,"cmd":"gpio","sec":"body","planned_us":0,"issued_us":3,"late_us":3,"ok":true,"ran":true}],
+	 "prints":[{"line":6,"t_us":0,"sec":"setup","text":"ready"}]}`
+	r, err := ParseResult([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	r.Render(&b, "rig.py", "benchpod-30a9f1", false)
+	out := b.String()
+	if !strings.Contains(out, "prepare") || strings.Contains(out, "setup") {
+		t.Errorf("the prepare section is not named as the SDK names it:\n%s", out)
+	}
+}
+
 func TestRenderAndVerdict(t *testing.T) {
 	raw := `{"ok":false,"run_id":3,"status":"failed","value":null,"steps":[
 	 {"i":0,"line":5,"cmd":"power_on","sec":"setup","ok":true,"ran":true},

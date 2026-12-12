@@ -1119,7 +1119,7 @@ func seqCheckOffline(file, target string, src *seq.Source, jsonOut bool, out io.
 		num := func(k string) int { f, _ := doc[k].(float64); return int(f) }
 		str := func(k string) string { s, _ := doc[k].(string); return s }
 		loc := seq.Location{Code: "BP0099", Line: num("line"), Col: num("col"), Step: -1,
-			Message: seq.PodWords(str("message")), Fix: seq.PodWords(str("fix"))}
+			Message: seq.PodWords(str("message")), Fix: seq.ArgHint(str("message"), seq.PodWords(str("fix")))}
 		if jsonOut {
 			b, _ := json.Marshal(map[string]any{"ok": false, "file": file, "code": loc.Code, "line": loc.Line,
 				"col": loc.Col, "message": loc.Message, "fix": loc.Fix})

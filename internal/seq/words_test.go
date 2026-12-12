@@ -78,3 +78,22 @@ func TestTranslateTaskKeywordsInsideStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestArgHintSuggestsTheClosestArgument(t *testing.T) {
+	msg := "bp.gpio.pulse has no argument `widht_us`"
+	if got := ArgHint(msg, "its arguments: pin, width, count"); got != "did you mean `width`? its arguments: pin, width, count" {
+		t.Errorf("got %q", got)
+	}
+	// nothing close: the list alone
+	if got := ArgHint("bp.gpio.pulse has no argument `w`", "its arguments: pin, width, count"); got != "its arguments: pin, width, count" {
+		t.Errorf("got %q", got)
+	}
+	// the pod already suggested one
+	if got := ArgHint("bp.gpio.pulse has no argument `wdth`", "did you mean `width`?"); got != "did you mean `width`?" {
+		t.Errorf("got %q", got)
+	}
+	// difflib.SequenceMatcher(None, "widht_us", "width").ratio() == 0.6153...
+	if r := similarity("widht_us", "width"); r < 0.615 || r > 0.616 {
+		t.Errorf("similarity %v", r)
+	}
+}
