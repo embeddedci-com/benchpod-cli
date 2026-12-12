@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 )
 
 // SavedFormat is the "format" member of a run saved by the Python SDK (SequenceResult.save, the
@@ -93,6 +94,26 @@ func ReadSaved(r io.Reader) (*SavedRun, error) {
 	prog := mapOf(doc["program"])
 	run := &SavedRun{Result: res, Doc: data}
 	run.File, _ = prog["filename"].(string)
+	if lm, ok := prog["linemap"].(map[string]any); ok && len(lm) > 0 && run.Result != nil {
+		// a program with helpers from other files: the saved lines are lines of its text, the SDK kept the map
+		m := map[int]Loc{}
+		for k, v := range lm {
+			n, err := strconv.Atoi(k)
+			pair, _ := v.([]any)
+			if err != nil || len(pair) != 2 {
+				continue
+			}
+			f, _ := pair[0].(string)
+			l, _ := pair[1].(float64)
+			m[n] = Loc{f, int(l)}
+		}
+		run.Result.SetLineMap(func(line int) (string, int, bool) {
+			if l, ok := m[line]; ok {
+				return l.File, l.Line, true
+			}
+			return "", line, false
+		})
+	}
 	run.Name, _ = prog["name"].(string)
 	run.Firmware, _ = doc["firmware"].(string)
 	run.SDK, _ = doc["sdk"].(string)

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,6 +28,56 @@ type Source struct {
 	Name string
 	// Helpers are the functions the sequence calls (and they call), in file order; none for a lone function.
 	Helpers []string
+	// Map says, for each line of Text (Map[0] is line 1), which file and line it is. It is set only when a helper
+	// comes from another file (`from rigs import pulse`): such a text cannot keep every function on its file line,
+	// so LineOffset is 0 and the pod's line numbers are lines of Text. Nil otherwise.
+	Map []Loc
+}
+
+// Loc is a line of a file.
+type Loc struct {
+	File string
+	Line int
+}
+
+// Where gives the file and line of a line the pod reported. mapped is false when the source is one file: the line
+// is then the sequence file's own.
+func (s *Source) Where(line int) (file string, n int, mapped bool) {
+	if s == nil || s.Map == nil {
+		return "", line, false
+	}
+	if line < 1 || line > len(s.Map) {
+		return "", line, false
+	}
+	l := s.Map[line-1]
+	return l.File, l.Line, true
+}
+
+var lineWordRe = regexp.MustCompile(`\bline (\d+)\b`)
+
+// Relabel writes the "line N" of a pod message that counts lines of Text as FILE:LINE. It leaves the text as it is
+// for a source of one file.
+func (s *Source) Relabel(text string) string {
+	if s == nil || s.Map == nil {
+		return text
+	}
+	return lineWordRe.ReplaceAllStringFunc(text, func(m string) string {
+		n, _ := strconv.Atoi(lineWordRe.FindStringSubmatch(m)[1])
+		if f, l, ok := s.Where(n); ok {
+			return fmt.Sprintf("%s:%d", relPath(f), l)
+		}
+		return m
+	})
+}
+
+// relPath shows a path relative to the working directory when it is under it.
+func relPath(p string) string {
+	if wd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(wd, p); err == nil && !strings.HasPrefix(rel, "..") {
+			return rel
+		}
+	}
+	return p
 }
 
 // MaxFunctions and MaxCallDepth are what the pod's compiler allows (firmware API.md, "Calling functions").
@@ -99,6 +151,80 @@ type def struct {
 	indent      string
 	scope       string       // the blocks around it ("" at the top of the file)
 	body        map[int]bool // column 0 comment lines inside the body, sent as empty lines
+	fc          *fileCtx     // the file it is in
+}
+
+// fileCtx is a Python file the sequence or a helper is read from.
+type fileCtx struct {
+	path    string // "" for source text that is not a file
+	lines   []string
+	imports map[string]importRef
+}
+
+// importRef is a name a file imports from a module: `from rigs import pulse`.
+type importRef struct {
+	module string // as written, with its leading dots
+	orig   string // the name in the module
+	alias  bool   // imported as another name
+}
+
+var fromImportRe = regexp.MustCompile(`^from\s+(\.*[A-Za-z_][A-Za-z0-9_.]*|\.+)\s+import\s+(.*)$`)
+
+// parseImports finds the `from MODULE import a, b` lines at the top level of a file (a list in parentheses may span
+// lines). `import MODULE` forms are not helpers: a sequence calls a bare name.
+func parseImports(code []string) map[string]importRef {
+	out := map[string]importRef{}
+	for i := 0; i < len(code); i++ {
+		l := code[i]
+		m := fromImportRe.FindStringSubmatch(strings.TrimRight(l, " \t"))
+		if m == nil || strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t") {
+			continue
+		}
+		names := m[2]
+		if strings.HasPrefix(strings.TrimSpace(names), "(") {
+			for !strings.Contains(names, ")") && i+1 < len(code) {
+				i++
+				names += " " + code[i]
+			}
+		}
+		names = strings.NewReplacer("(", " ", ")", " ", "\\", " ").Replace(names)
+		for _, part := range strings.Split(names, ",") {
+			f := strings.Fields(part)
+			switch {
+			case len(f) == 1 && f[0] != "*":
+				out[f[0]] = importRef{module: m[1], orig: f[0]}
+			case len(f) == 3 && f[1] == "as":
+				out[f[2]] = importRef{module: m[1], orig: f[0], alias: f[0] != f[2]}
+			}
+		}
+	}
+	return out
+}
+
+// resolveModule finds the file of `from MODULE import ...` written in the file `from`: dots go up from its folder, a
+// plain name is looked for in its folder (a script's own folder is on Python's path). "" when there is none (a
+// library: not a helper).
+func resolveModule(from, module string) string {
+	dir := filepath.Dir(from)
+	dots := len(module) - len(strings.TrimLeft(module, "."))
+	for i := 1; i < dots; i++ {
+		dir = filepath.Dir(dir)
+	}
+	name := strings.TrimLeft(module, ".")
+	if name == "" {
+		return ""
+	}
+	base := filepath.Join(append([]string{dir}, strings.Split(name, ".")...)...)
+	for _, cand := range []string{base + ".py", filepath.Join(base, "__init__.py")} {
+		if st, err := os.Stat(cand); err == nil && st.Mode().IsRegular() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func newFileCtx(path string, lines []string) *fileCtx {
+	return &fileCtx{path: path, lines: lines, imports: parseImports(codeLines(strings.Join(lines, "\n")))}
 }
 
 // defScopes gives, for each line that opens a def or a class, the names of the blocks around it (an outer class or
@@ -237,6 +363,9 @@ func findDef(lines []string, fn string, prefer ...string) (*def, error) {
 
 // text is the def's lines, dedented, without trailing blank lines, ending with a newline.
 func (d *def) text(lines []string) string {
+	if d.fc != nil {
+		lines = d.fc.lines
+	}
 	var b strings.Builder
 	for i := d.start; i <= d.last; i++ {
 		if d.body[i] {
@@ -252,23 +381,38 @@ func (d *def) text(lines []string) string {
 // Extract finds `def fn(` in src at any indentation and returns that def and its indented body,
 // dedented, with the functions of the file it calls (as `f(bp, ...)`, and the ones they call) above it. A
 // decorator line above a def (@on_pod, @on_pod(...)) is left out.
-func Extract(src, fn string) (*Source, error) {
+func Extract(src, fn string) (*Source, error) { return ExtractFile("", src, fn) }
+
+// ExtractFile is Extract for the file at path (its text is src): a helper may also come from a module the file
+// imports with `from rigs import pulse`, found next to the file. Without a path, imports are not followed.
+func ExtractFile(path, src, fn string) (*Source, error) {
 	src = strings.ReplaceAll(src, "\r\n", "\n")
 	lines := strings.Split(src, "\n")
 	seqDef, err := findDef(lines, fn)
 	if err != nil {
 		return nil, err
 	}
-	helpers, err := collectHelpers(lines, seqDef)
+	seqDef.fc = newFileCtx(path, lines)
+	helpers, err := collectHelpers(seqDef)
 	if err != nil {
 		return nil, err
 	}
 	var text string
 	first := seqDef.start
-	if len(helpers) == 0 {
+	var lmap []Loc
+	own, foreign := []*def{}, []*def{}
+	for _, h := range helpers {
+		if h.fc == seqDef.fc {
+			own = append(own, h)
+		} else {
+			foreign = append(foreign, h)
+		}
+	}
+	switch {
+	case len(helpers) == 0:
 		text = seqDef.text(lines)
-	} else {
-		parts := append(helpers, seqDef) // helpers are in file order, all above the sequence
+	case len(foreign) == 0:
+		parts := append(append([]*def{}, own...), seqDef) // helpers are in file order, all above the sequence
 		first = parts[0].start
 		var b strings.Builder
 		cur := first
@@ -279,22 +423,57 @@ func Extract(src, fn string) (*Source, error) {
 			cur = p.start + strings.Count(t, "\n")
 		}
 		text = b.String()
+	default:
+		// a helper from another file cannot keep its file line: lay the functions out helpers first (other files in
+		// path order, then this file's), and keep a map from the text's lines to the files' lines
+		sort.SliceStable(foreign, func(i, j int) bool {
+			if foreign[i].fc.path != foreign[j].fc.path {
+				return foreign[i].fc.path < foreign[j].fc.path
+			}
+			return foreign[i].start < foreign[j].start
+		})
+		parts := append(append(append([]*def{}, foreign...), own...), seqDef)
+		var b strings.Builder
+		for n, p := range parts {
+			if n > 0 {
+				b.WriteByte('\n')
+				lmap = append(lmap, Loc{p.fc.pathOr(path), p.start + 1}) // the blank line between two functions
+			}
+			t := p.text(p.fc.lines)
+			b.WriteString(t)
+			for k := 0; k < strings.Count(t, "\n"); k++ {
+				lmap = append(lmap, Loc{p.fc.pathOr(path), p.start + 1 + k})
+			}
+		}
+		text = b.String()
+		first = 0
 	}
 	text, err = Translate(text)
 	if err != nil {
 		if we, ok := err.(*WordError); ok {
-			return nil, &SourceWordError{WordError: we, LineOffset: first}
+			swe := &SourceWordError{WordError: we, LineOffset: first}
+			if lmap != nil && we.Line >= 1 && we.Line <= len(lmap) {
+				swe.File, swe.mappedLine = lmap[we.Line-1].File, lmap[we.Line-1].Line
+			}
+			return nil, swe
 		}
 		return nil, err
 	}
 	if len(text) > MaxSourceBytes {
 		return nil, fmt.Errorf("%s is %d bytes: the pod takes at most %d; split it into shorter sequences", fn, len(text), MaxSourceBytes)
 	}
-	src2 := &Source{Text: text, LineOffset: first, Name: fn}
+	src2 := &Source{Text: text, LineOffset: first, Name: fn, Map: lmap}
 	for _, h := range helpers {
 		src2.Helpers = append(src2.Helpers, h.name)
 	}
 	return src2, nil
+}
+
+func (fc *fileCtx) pathOr(def string) string {
+	if fc.path != "" {
+		return fc.path
+	}
+	return def
 }
 
 var podParamRe = regexp.MustCompile(`^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*(?:(?:self|cls)\s*,\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
@@ -404,29 +583,36 @@ func codeLines(text string) []string {
 
 // collectHelpers finds the defs the sequence calls, and the ones they call, in file order. It refuses what the pod
 // would (recursion, too many functions, calls too deep) and helpers that cannot share one source with the sequence.
-func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
+// A helper may be in the sequence's file (above the sequence) or in a module that file, or another helper's file,
+// imports it from.
+func collectHelpers(seqDef *def) ([]*def, error) {
 	found := map[string]*def{}
 	calls := map[string][]string{}
+	files := map[string]*fileCtx{}
 	var visit func(d *def, stack []string) error
 	visit = func(d *def, stack []string) error {
 		var called []string
-		for _, name := range calledNames(d.text(lines)) {
+		for _, name := range calledNames(d.text(nil)) {
 			if name == d.name || contains(stack, name) {
 				loop := append(append(sliceFrom(stack, name), d.name), name)
 				return fmt.Errorf("%s calls itself (%s): recursion is not supported in sequences; repeat with a for or while loop", name, strings.Join(loop, " -> "))
 			}
-			h, err := findDef(lines, name, seqDef.scope)
-			if err != nil && strings.Contains(err.Error(), "is defined twice") {
+			h, err := lookupHelper(d, seqDef, name, files)
+			if err != nil {
 				return err
 			}
-			if err != nil || !visibleFrom(h, seqDef) {
-				continue // a word of the language (the pod checks it), a def in another block or a method, or not in this file
+			if h == nil {
+				continue // a word of the language (the pod checks it), a def in another block or a method, or not a function of ours
 			}
-			if h.start > seqDef.start {
+			if h.fc == seqDef.fc && h.start > seqDef.start {
 				return fmt.Errorf("%s is defined below %s: the pod takes the sequence as the last function, so define %s above %s in the file", name, seqDef.name, name, seqDef.name)
 			}
 			called = append(called, name)
-			if found[name] != nil {
+			if prev := found[name]; prev != nil {
+				if prev.fc != h.fc || prev.start != h.start {
+					return fmt.Errorf("two functions named %s are called (%s:%d and %s:%d): rename one of them", name,
+						prev.fc.pathOr("the file"), prev.start+1, h.fc.pathOr("the file"), h.start+1)
+				}
 				continue
 			}
 			found[name] = h
@@ -453,13 +639,69 @@ func collectHelpers(lines []string, seqDef *def) ([]*def, error) {
 	for _, h := range found {
 		out = append(out, h)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].start < out[j].start })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].fc != out[j].fc {
+			return out[i].fc.path < out[j].fc.path
+		}
+		return out[i].start < out[j].start
+	})
 	for i := 1; i < len(out); i++ {
-		if out[i].start <= out[i-1].last {
+		if out[i].fc == out[i-1].fc && out[i].start <= out[i-1].last {
 			return nil, fmt.Errorf("%s overlaps %s in the file", out[i].name, out[i-1].name)
 		}
 	}
 	return out, nil
+}
+
+// lookupHelper finds the def a bare call of name in d reaches: a def of d's own file (as Python resolves the name),
+// else one imported with `from MODULE import name`. nil when it is neither.
+func lookupHelper(d, seqDef *def, name string, files map[string]*fileCtx) (*def, error) {
+	prefer := ""
+	if d.fc == seqDef.fc {
+		prefer = seqDef.scope
+	}
+	h, err := findDef(d.fc.lines, name, prefer)
+	if err != nil && strings.Contains(err.Error(), "is defined twice") {
+		return nil, err
+	}
+	if err == nil {
+		h.fc = d.fc
+		if d.fc == seqDef.fc && visibleFrom(h, seqDef) || d.fc != seqDef.fc && h.scope == "" {
+			return h, nil
+		}
+	}
+	ref, ok := d.fc.imports[name]
+	if !ok || d.fc.path == "" {
+		return nil, nil
+	}
+	target := resolveModule(d.fc.path, ref.module)
+	if target == "" {
+		return nil, nil // a library, not a file next to this one
+	}
+	if ref.alias {
+		return nil, fmt.Errorf("%s imports %s as %s: import a helper under its own name (from %s import %s), the pod calls it by the name it is defined with", filepath.Base(d.fc.path), ref.orig, name, ref.module, ref.orig)
+	}
+	fc := files[target]
+	if fc == nil {
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", target, err)
+		}
+		fc = newFileCtx(target, strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"))
+		files[target] = fc
+	}
+	h, err = findDef(fc.lines, ref.orig, "")
+	if err != nil {
+		if strings.Contains(err.Error(), "is defined twice") {
+			return nil, fmt.Errorf("%s: %w", target, err)
+		}
+		return nil, nil // not a def of that module (a class, a constant): not a helper
+	}
+	if h.scope != "" {
+		return nil, nil
+	}
+	h.fc = fc
+	return h, nil
 }
 
 func contains(list []string, s string) bool {
@@ -494,10 +736,18 @@ func callDepth(name string, calls map[string][]string) int {
 type SourceWordError struct {
 	*WordError
 	LineOffset int
+	// File is the file of the line when it is not the sequence's own (a helper imported from another file).
+	File       string
+	mappedLine int
 }
 
-// FileLine is the line in the file.
-func (e *SourceWordError) FileLine() int { return e.Line + e.LineOffset }
+// FileLine is the line in the file (File, when that is set).
+func (e *SourceWordError) FileLine() int {
+	if e.File != "" {
+		return e.mappedLine
+	}
+	return e.Line + e.LineOffset
+}
 
 // scanState follows brackets and triple-quoted strings from one line to the next, so a line at column 0
 // inside either is not mistaken for the end of the function.
