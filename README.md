@@ -1676,7 +1676,7 @@ fail the run. Exit code 0 is a `passed` verdict.
 `@on_pod` (also `@on_pod(...)` and `@benchpod.on_pod`): `benchpod sequence run pulse.py`. With none or several the
 command exits 2 and lists them; name one as `FILE.py::FUNCTION`.
 
-**Calling functions** (pod firmware with `sequence_calls`). A sequence may call other functions of the same file, with
+**Calling functions** (pod firmware with `sequence_calls`). A sequence may call other functions of the same file (or imported from a module next to it), with
 the pod first: `pulse(bp, "A")` as a statement, `v = settle(bp)` or `return settle(bp)`. The CLI sends the functions
 the sequence calls (and the ones they call) before it, as one source, and keeps every function on its own file
 line, so the steps table, errors and faults name the file line of the function the step is in.
@@ -1694,7 +1694,11 @@ def boot(bp, n=3):
 ```
 
 Each call is copied where it is written, so it costs nothing at run time. Define the called functions above the
-sequence; recursion, a call inside an expression, `monitor`/`with task` in a called function, more than 8 functions
+sequence, or import them from a module next to the file (`from rigs import pulse`, then `pulse(bp, "A")`; the
+module is found in the file's folder, `.rigs` and `pkg.rigs` work too, and a helper is imported under its own
+name, not `as` another). Helpers from another file go first in the source, and the CLI keeps a map from the pod's
+line numbers to the files: errors, the steps table, faults, checks and prints show `rigs.py:12` for a line of the
+helper (`--json` result lines count lines of the program text); recursion, a call inside an expression, `monitor`/`with task` in a called function, more than 8 functions
 or calls more than 3 deep are refused (exit 2, with the pod's own message and line). A pod without the feature gets
 a "update the pod" message (exit 7) before anything is sent.
 

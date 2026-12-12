@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 )
@@ -51,6 +52,43 @@ type Result struct {
 	Tasks       []Task        `json:"tasks"`
 	Link        *Link         `json:"link"`
 	MaxDuration []MaxDuration `json:"max_duration"`
+
+	// lineMap turns a line the pod reported into the file and line when the source holds helpers from other files.
+	lineMap func(line int) (file string, n int, mapped bool)
+}
+
+// SetLineMap makes the rendering name the file and line of a pod line, as Source.Where does (nil: the pod's lines are
+// lines of the one file).
+func (r *Result) SetLineMap(f func(line int) (string, int, bool)) { r.lineMap = f }
+
+// at is "FILE:LINE" for a line of the run: the helper's file for a mapped line, else file.
+func (r *Result) at(file string, line int) string {
+	if r.lineMap != nil {
+		if f, n, ok := r.lineMap(line); ok {
+			return fmt.Sprintf("%s:%d", relPath(f), n)
+		}
+	}
+	return fmt.Sprintf("%s:%d", file, line)
+}
+
+// lineWords is "line N", or "FILE:LINE" for a mapped line.
+func (r *Result) lineWords(line int) string {
+	if r.lineMap != nil {
+		if f, n, ok := r.lineMap(line); ok {
+			return fmt.Sprintf("%s:%d", relPath(f), n)
+		}
+	}
+	return fmt.Sprintf("line %d", line)
+}
+
+// lineCell is a line number as the steps table shows it: the number, or FILE:LINE for a mapped line.
+func (r *Result) lineCell(line int) string {
+	if r.lineMap != nil {
+		if f, n, ok := r.lineMap(line); ok {
+			return fmt.Sprintf("%s:%d", relPath(f), n)
+		}
+	}
+	return strconv.Itoa(line)
 }
 
 // Monitor is one monitor(...) of the run (the SDK's MonitorStats). Times are microseconds since t0. Min and
@@ -377,7 +415,7 @@ func (r *Result) Verdict() (verdict, reason string) {
 	}
 	for _, c := range r.Checks {
 		if !c.OK {
-			return "failed", fmt.Sprintf("check at line %d: %s", c.Line, c.Message)
+			return "failed", fmt.Sprintf("check at %s: %s", r.lineWords(c.Line), c.Message)
 		}
 	}
 	if r.OK != nil && !*r.OK {
@@ -656,11 +694,11 @@ func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose b
 				if w := widthNote(s.WidthUS); w != "" {
 					notes = append(notes, w)
 				}
-				rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s", s.Line, secName(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
+				rows = append(rows, strings.Split(fmt.Sprintf("  %s\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s", r.lineCell(s.Line), secName(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late,
 					usF(s.MeasuredUS, false), usF(s.ErrorUS, true), strings.Join(notes, ", ")), "\t"))
 				continue
 			}
-			rows = append(rows, strings.Split(fmt.Sprintf("  %d\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s", s.Line, secName(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", ")), "\t"))
+			rows = append(rows, strings.Split(fmt.Sprintf("  %s\t%s\t%s%s\t%s%s\t%s\t%s\t%s\t%s", r.lineCell(s.Line), secName(s.Sec), r.taskCell(tasked, s), s.Cmd, iterCell(flow, s), s.level(), planned, issued, late, strings.Join(notes, ", ")), "\t"))
 		}
 		rightAlign(rows, "PLANNED", "ISSUED", "LATE", "MEASURED", "ERROR")
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
@@ -683,7 +721,7 @@ func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose b
 	for _, f := range r.Faults {
 		loc := ""
 		if f.Line > 0 {
-			loc = fmt.Sprintf("%s:%d: ", file, f.Line)
+			loc = r.at(file, f.Line) + ": "
 		}
 		code := ""
 		if f.Code != "" {
@@ -705,14 +743,14 @@ func (r *Result) RenderV(w io.Writer, file, where string, interrupted, verbose b
 		if !c.OK {
 			state = "FAILED"
 		}
-		fmt.Fprintf(w, "check %s:%d: %s: %s\n", file, c.Line, state, c.Message)
+		fmt.Fprintf(w, "check %s: %s: %s\n", r.at(file, c.Line), state, c.Message)
 	}
 	for _, p := range r.Prints {
 		where := secName(p.Sec)
 		if p.Sec == "task" {
 			where = fmt.Sprintf("task %d", p.Task)
 		}
-		fmt.Fprintf(w, "print %s:%d: %s [%s] %s\n", file, p.Line, FormatFloatUS(p.TUS), where, p.Text)
+		fmt.Fprintf(w, "print %s: %s [%s] %s\n", r.at(file, p.Line), FormatFloatUS(p.TUS), where, p.Text)
 	}
 	if r.PrintsDropped > 0 {
 		fmt.Fprintf(w, "print: %d more lines were not kept (the pod keeps 64 a run)\n", r.PrintsDropped)

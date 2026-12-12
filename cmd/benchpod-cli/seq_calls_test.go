@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/seq"
 	"github.com/embeddedci-com/benchpod-cli/internal/seq/engine"
+	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
 )
 
 const seqCallsFile = `from embeddedci import on_pod
@@ -181,5 +184,65 @@ func TestSeqRunRefusesPrintOnAPodWithoutTheFeature(t *testing.T) {
 	useSafetyFake(t, g)
 	if err := runSeqRun(&globalFlags{}, p, seqRunFlags{verbose: true}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil || len(g.runs) != 1 {
 		t.Fatalf("%v, runs %d", err, len(g.runs))
+	}
+}
+
+func writeSeqDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+const seqImportedHelper = "def pulse(bp, pin):\n    bp.gpio(pin).high()\n    bp.nope()\n"
+const seqImporter = "from embeddedci import on_pod\nfrom rigs import pulse\n\n@on_pod\ndef top(bp):\n    pulse(bp, \"A\")\n"
+
+func TestSeqCheckOfflineNamesTheFileOfAnImportedHelper(t *testing.T) {
+	engineTakesCalls(t)
+	dir := writeSeqDir(t, map[string]string{"rigs.py": seqImportedHelper, "rig.py": seqImporter})
+	var out bytes.Buffer
+	err := runSeqCheckOn(&globalFlags{}, filepath.Join(dir, "rig.py"), false, false, &out)
+	if err == nil || !strings.Contains(err.Error(), "rigs.py:3:") || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("want rigs.py line 3: %v", err)
+	}
+	if strings.Contains(err.Error(), "rig.py:") && !strings.Contains(err.Error(), "rigs.py:") {
+		t.Fatalf("the error names the sequence's file: %v", err)
+	}
+	// --json says the same file and line
+	out.Reset()
+	_ = runSeqCheckOn(&globalFlags{}, filepath.Join(dir, "rig.py"), true, false, &out)
+	if !strings.Contains(out.String(), `rigs.py","code"`) && !strings.Contains(out.String(), `rigs.py"`) {
+		t.Fatalf("json: %s", out.String())
+	}
+	if !strings.Contains(out.String(), `"line":3`) {
+		t.Fatalf("json line: %s", out.String())
+	}
+	// a good helper checks
+	ok := writeSeqDir(t, map[string]string{"rigs.py": "def pulse(bp, pin):\n    bp.gpio(pin).high()\n", "rig.py": seqImporter})
+	if err := runSeqCheckOn(&globalFlags{}, filepath.Join(ok, "rig.py"), false, false, &out); err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestSeqErrOfAPodRefusalNamesTheImportedHelpersFile(t *testing.T) {
+	dir := writeSeqDir(t, map[string]string{"rigs.py": "def pulse(bp, pin):\n    bp.gpio(pin).high()\n    bp.gpio(pin).low()\n", "rig.py": seqImporter})
+	src, err := seq.ExtractFile(filepath.Join(dir, "rig.py"), seqImporter, "top")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// text line 2 is the first line of pulse's body: rigs.py line 2
+	pe := &tcpclient.PodError{Code: "BP0110", Reason: "two writes too close", Args: map[string]any{"line": float64(2), "step": float64(0),
+		"message": "Step 0 (line 2) is too close to step 1 (line 3)"}}
+	got := seqErr("seq run", filepath.Join(dir, "rig.py"), src, pe)
+	msg := got.Error()
+	if !strings.Contains(msg, "rigs.py:2") || strings.Contains(msg, "rig.py:2") {
+		t.Fatalf("want rigs.py:2: %s", msg)
+	}
+	if strings.Contains(msg, "(line 2)") || strings.Contains(msg, "(line 3)") {
+		t.Fatalf("a line of the program text is left in the message: %s", msg)
 	}
 }

@@ -88,7 +88,8 @@ func newSeqRunCmd(g *globalFlags) *cobra.Command {
 		Short: "Compile a function and run it on the pod, each step at its deadline",
 		Long: "Find FUNCTION in FILE.py (a decorator such as @on_pod above it is skipped), have the pod compile\n" +
 			"it and run it. ::FUNCTION may be left out when the file has exactly one @on_pod function.\n" +
-			"A sequence may call other functions of the file, defined above it: pulse(bp, \"A\"), v = settle(bp); they\n" +
+			"A sequence may call other functions of the file, defined above it, or imported from a module next to it\n" +
+			"(from rigs import pulse): pulse(bp, \"A\"), v = settle(bp); they\n" +
 			"are sent with it (\"Calling functions\" in the README). Time 0 is the first step of the body; sleep(...) and at(...) set when the next step\n" +
 			"starts. The result lists every step with its planned and issued time and how late it started.\n\n" +
 			"--arg name=value gives a parameter of the function (JSON when it parses; 1ms, 250us and 2s are seconds).\n" +
@@ -277,11 +278,15 @@ func seqSource(target string) (file string, src *seq.Source, err error) {
 			return "", nil, &usageError{err: fmt.Errorf("%s: %w", file, err)}
 		}
 	}
-	src, err = seq.Extract(string(raw), fn)
+	src, err = seq.ExtractFile(file, string(raw), fn)
 	if err != nil {
 		var we *seq.SourceWordError
 		if errors.As(err, &we) {
-			msg := fmt.Sprintf("%s:%d:%d: %s", file, we.FileLine(), we.Col, we.Message)
+			at := file
+			if we.File != "" {
+				at = we.File
+			}
+			msg := fmt.Sprintf("%s:%d:%d: %s", at, we.FileLine(), we.Col, we.Message)
 			if we.Fix != "" {
 				msg += "\n  fix: " + we.Fix
 			}
@@ -294,7 +299,7 @@ func seqSource(target string) (file string, src *seq.Source, err error) {
 
 // seqErr words an error of a sequence command for the user: a source error as FILE:LINE:COL:
 // message and the fix (exit 2), a refusal that names a step's line with that line.
-func seqErr(what, file string, err error) error {
+func seqErr(what, file string, src *seq.Source, err error) error {
 	loc, ok := seq.Locate(err)
 	if !ok {
 		if pe, isPod := tcpclient.AsPodError(err); isPod {
@@ -305,12 +310,19 @@ func seqErr(what, file string, err error) error {
 		}
 		return fmt.Errorf("%s: %w", what, err)
 	}
+	at := file
+	line := loc.Line
+	if f, n, mapped := src.Where(loc.Line); mapped {
+		at, line = relFile(f), n
+	}
+	loc.Message, loc.Fix = src.Relabel(loc.Message), src.Relabel(loc.Fix)
 	if loc.IsCompileError() {
-		return &usageError{err: errors.New(loc.Format(file))}
+		loc.Line = line
+		return &usageError{err: errors.New(loc.Format(at))}
 	}
 	pe, _ := tcpclient.AsPodError(err)
 	coded, _ := codedRefusal(pe)
-	return &shownRefusal{msg: fmt.Sprintf("%s:%d: %s", file, loc.Line, coded), pe: pe}
+	return &shownRefusal{msg: fmt.Sprintf("%s:%d: %s", at, line, src.Relabel(coded)), pe: pe}
 }
 
 // startOnRefusal words BP0113 for start_on, which has no step ("Step -1 (line 0)"): the reason, the pod's
@@ -380,12 +392,16 @@ func runSeqCheckOn(g *globalFlags, target string, jsonOut, onPod bool, out io.Wr
 	if err != nil {
 		if jsonOut {
 			if loc, ok := seq.Locate(err); ok && loc.IsCompileError() {
-				b, _ := json.Marshal(map[string]any{"ok": false, "file": file, "code": loc.Code, "line": loc.Line,
-					"col": loc.Col, "message": loc.Message, "fix": loc.Fix})
+				at, line := file, loc.Line
+				if f, n, mapped := src.Where(loc.Line); mapped {
+					at, line = f, n
+				}
+				b, _ := json.Marshal(map[string]any{"ok": false, "file": at, "code": loc.Code, "line": line,
+					"col": loc.Col, "message": src.Relabel(loc.Message), "fix": src.Relabel(loc.Fix)})
 				fmt.Fprintln(out, string(b))
 			}
 		}
-		return seqErr("seq check", file, err)
+		return seqErr("seq check", file, src, err)
 	}
 	if jsonOut {
 		params := info.Params
@@ -662,7 +678,11 @@ func requireSeqPrint(c seq.Commander, limit time.Duration, src *seq.Source) erro
 		return nil
 	}
 	if ok, err := features.Has(raw, "sequence_print"); err == nil && !ok {
-		return &updatePodError{msg: fmt.Sprintf("print(...) and log(...) (line %d of the program) need pod firmware with sequence_print (features revision 46): update the pod with `benchpod flash-self`, or take the print out", src.LineOffset+line)}
+		where := fmt.Sprintf("line %d of the program", src.LineOffset+line)
+		if f, n, mapped := src.Where(line); mapped {
+			where = fmt.Sprintf("%s:%d", relFile(f), n)
+		}
+		return &updatePodError{msg: fmt.Sprintf("print(...) and log(...) (%s) need pod firmware with sequence_print (features revision 46): update the pod with `benchpod flash-self`, or take the print out", where)}
 	}
 	return nil
 }
@@ -908,7 +928,7 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	info, err := seq.Compile(cctx, c, src, false)
 	cancel()
 	if err != nil {
-		return seqErr("seq run", file, err)
+		return seqErr("seq run", file, src, err)
 	}
 	opts.ProgHash = info.ProgHash
 	res, err := seq.Run(context.Background(), c, opts)
@@ -916,7 +936,7 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		// The connection was lost while the run was starting and the request was sent again; the pod now has no
 		// program (it may have restarted). The first copy may have run: compiling and running again could start
 		// the sequence a second time.
-		return seqErr("seq run", file, fmt.Errorf("the connection was lost while the run was starting, and the pod then said it has no program (it may have restarted): the run was not started again, because it may already have run once. Check `benchpod seq status`, then run it again: %w", err))
+		return seqErr("seq run", file, src, fmt.Errorf("the connection was lost while the run was starting, and the pod then said it has no program (it may have restarted): the run was not started again, because it may already have run once. Check `benchpod seq status`, then run it again: %w", err))
 	}
 	if err != nil && opts.ProgHash != "" && isNoProgram(err) {
 		// The pod holds one program for every client: the web app, an MCP session or another connection compiled
@@ -925,13 +945,13 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 		info, cerr := seq.Compile(cctx, c, src, false)
 		cancel()
 		if cerr != nil {
-			return seqErr("seq run", file, cerr)
+			return seqErr("seq run", file, src, cerr)
 		}
 		opts.ProgHash = info.ProgHash
 		res, err = seq.Run(context.Background(), c, opts)
 	}
 	if err != nil {
-		return seqErr("seq run", file, err)
+		return seqErr("seq run", file, src, err)
 	}
 	if res.RanToEnd {
 		fmt.Fprintln(warn, "Note: Ctrl-C did not stop the run: this pod firmware cannot stop a synchronous run, so it ran to its end (finally included). Use --async to be able to stop a run.")
@@ -942,6 +962,7 @@ func runSeqRun(g *globalFlags, target string, f seqRunFlags, out, warn io.Writer
 	if f.jsonOut {
 		fmt.Fprintln(out, seqJSON(res, capOpt != nil))
 	} else {
+		res.Result.SetLineMap(src.Where)
 		res.Result.RenderV(out, target, where, res.Interrupted, f.verbose)
 	}
 	return seqVerdictExit(res.Result)
@@ -1120,12 +1141,17 @@ func seqCheckOffline(file, target string, src *seq.Source, jsonOut bool, out io.
 		str := func(k string) string { s, _ := doc[k].(string); return s }
 		loc := seq.Location{Code: "BP0099", Line: num("line"), Col: num("col"), Step: -1,
 			Message: seq.PodWords(str("message")), Fix: seq.ArgHint(str("message"), seq.PodWords(str("fix")))}
+		at := file
+		if f, n, mapped := src.Where(loc.Line); mapped {
+			at, loc.Line = f, n
+		}
+		loc.Message, loc.Fix = src.Relabel(loc.Message), src.Relabel(loc.Fix)
 		if jsonOut {
-			b, _ := json.Marshal(map[string]any{"ok": false, "file": file, "code": loc.Code, "line": loc.Line,
+			b, _ := json.Marshal(map[string]any{"ok": false, "file": at, "code": loc.Code, "line": loc.Line,
 				"col": loc.Col, "message": loc.Message, "fix": loc.Fix})
 			fmt.Fprintln(out, string(b))
 		}
-		return &usageError{err: errors.New(loc.Format(file))}
+		return &usageError{err: errors.New(loc.Format(relFile(at)))}
 	}
 	steps, _ := doc["steps"].(float64)
 	var params []seq.Param
@@ -1164,4 +1190,14 @@ func printSeqParams(out io.Writer, params []seq.Param) {
 		}
 	}
 	fmt.Fprintf(out, "parameters (--arg name=value): %s\n", strings.Join(ps, ", "))
+}
+
+// relFile shows a path relative to the working directory when it is under it.
+func relFile(p string) string {
+	if wd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(wd, p); err == nil && !strings.HasPrefix(rel, "..") {
+			return rel
+		}
+	}
+	return p
 }
