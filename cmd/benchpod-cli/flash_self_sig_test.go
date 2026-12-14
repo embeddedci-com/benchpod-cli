@@ -29,3 +29,20 @@ func TestRequireSignature(t *testing.T) {
 		}
 	}
 }
+
+func TestFactorySignature(t *testing.T) {
+	f := flashSelfFlags{signedOnly: true, expectedRelease: "v4.1.3"}
+	r := fwsign.Report{Result: fwsign.ResultOK, KeyName: "release-1", Manifest: &fwsign.Manifest{Release: 0x040103}}
+	if err := f.requireSignature("local.bin", r); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []fwsign.Report{{}, {Result: "image", KeyName: r.KeyName, Manifest: r.Manifest}, {Result: r.Result, KeyName: "dev", Manifest: r.Manifest}, {Result: r.Result, KeyName: r.KeyName, Manifest: &fwsign.Manifest{Release: 1}}} {
+		if f.requireSignature("local.bin", bad) == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	f.allowUnsigned = true
+	if f.requireSignature("local.bin", r) == nil {
+		t.Fatal("conflicting flags")
+	}
+}

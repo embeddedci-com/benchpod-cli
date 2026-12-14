@@ -467,7 +467,7 @@ func newClearWifiCmd(g *globalFlags) *cobra.Command {
 			if _, err := t.client.Command(ctx, map[string]any{"cmd": "wifi_clear"}); err != nil {
 				return wifiError("clear-wifi", err)
 			}
-			fmt.Fprintln(os.Stderr, "Erased the stored Wi-Fi credentials. Wi-Fi is off; no reboot needed. USB networking is on again.")
+			fmt.Fprintln(os.Stderr, "Wi-Fi clear accepted. Check wifi_status after reconnecting. On a built-in radio, wait for c3_nvs=erased.")
 			return nil
 		},
 	}

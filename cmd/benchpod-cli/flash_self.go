@@ -67,7 +67,9 @@ type flashSelfFlags struct {
 	network     bool
 	dryRun      bool // --dry-run: stage and verify through embeddedci.com, write nothing
 	// allowUnsigned flashes a downloaded image whose signature is missing or does not check out.
-	allowUnsigned bool
+	allowUnsigned   bool
+	signedOnly      bool
+	expectedRelease string
 	// dfuSerial pins the flash to the DFU device with this MCU serial; anyDfu accepts the one DFU
 	// device present without knowing whose it is.
 	dfuSerial string
@@ -87,6 +89,18 @@ func firmwareReleaseURL(version string) string {
 // requireSignature refuses a downloaded image whose signature is missing or wrong, unless
 // --allow-unsigned. A local file (your own build) is only reported on.
 func (f *flashSelfFlags) requireSignature(location string, r fwsign.Report) error {
+	if f.signedOnly || f.expectedRelease != "" {
+		if f.allowUnsigned {
+			return usageErrorf("--allow-unsigned conflicts with release verification")
+		}
+		if r.Result != fwsign.ResultOK || r.Manifest == nil || !strings.HasPrefix(r.KeyName, "release-") {
+			return fmt.Errorf("refusing DFU: expected a valid release signature, got %s (%s)", r.Result, r.KeyName)
+		}
+		if f.expectedRelease != "" && r.Manifest.ReleaseString() != strings.TrimPrefix(f.expectedRelease, "v") {
+			return fmt.Errorf("signed release %s does not match %s", r.Manifest.ReleaseString(), f.expectedRelease)
+		}
+		return nil
+	}
 	if !isHTTPURL(location) || f.allowUnsigned || r.Result == fwsign.ResultOK {
 		return nil
 	}
@@ -161,6 +175,11 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 			"default because it also recovers a pod whose firmware does not run.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cc *cobra.Command, args []string) error {
+			_, cloud := g.explicitCloud()
+			strict := f.signedOnly || f.expectedRelease != ""
+			if strict && (cloud || f.network || f.allowUnsigned) {
+				return usageErrorf("release verification requires USB DFU without --allow-unsigned")
+			}
 			if name, ok := g.explicitCloud(); ok {
 				return runFlashSelfCloud(g, f, func(name string) bool { return cc.Flags().Changed(name) }, args, name)
 			}
@@ -205,7 +224,32 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 			}
 			// Check the release's signature (<asset>.sig): a download must check out (a local file
 			// is only reported on, for your own builds).
-			if err := f.requireSignature(location, checkFirmwareSignature(ctx, location, file)); err != nil {
+			if strict {
+				// Verify and flash the same private snapshot even when a nearby
+				// build or cache refresh replaces the caller's file.
+				data, err := os.ReadFile(file)
+				if err != nil {
+					return err
+				}
+				tmp, err := os.CreateTemp("", "benchpod-release-*.bin")
+				if err != nil {
+					return err
+				}
+				defer os.Remove(tmp.Name())
+				_, writeErr := tmp.Write(data)
+				closeErr := tmp.Close()
+				if err := errors.Join(writeErr, closeErr); err != nil {
+					return err
+				}
+				file = tmp.Name()
+				src, name := sigSourceOf(location)
+				sig, _ := readSig(ctx, src, name)
+				report := fwsign.Check(sig, data, fwsign.TargetFirmware)
+				if err := f.requireSignature(location, report); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "Verified %s, release %s, SHA-256 %x\n", report.KeyName, report.Manifest.ReleaseString(), sha256.Sum256(data))
+			} else if err := f.requireSignature(location, checkFirmwareSignature(ctx, location, file)); err != nil {
 				return err
 			}
 
@@ -279,7 +323,9 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 	fl.DurationVar(&f.wait, "wait", 60*time.Second, "how long to wait for the pod to enter / re-enumerate in DFU mode")
 	fl.StringVar(&f.firmwareURL, "firmware-url", "", "override the firmware download URL (default: the latest public release)")
 	fl.StringVar(&f.firmwareVer, "firmware-version", "", "fetch a specific firmware release tag instead of the latest")
-	fl.BoolVar(&f.allowUnsigned, "allow-unsigned", false, "flash a downloaded image whose signature is missing or does not check out (a local file is never refused)")
+	fl.BoolVar(&f.signedOnly, "require-signature", false, "require a release-key signature even on a local DFU file")
+	fl.StringVar(&f.expectedRelease, "expected-release", "", "require a signed DFU image for this exact release (e.g. v4.1.3)")
+	fl.BoolVar(&f.allowUnsigned, "allow-unsigned", false, "flash a downloaded image whose signature is missing or does not check out (local development files are allowed by default)")
 	fl.BoolVar(&f.skipBlobs, "skip-blobs", false, "do not install the gateware and ESP32-C3 images after flashing")
 	fl.StringVar(&f.blobsDir, "blobs-dir", "", "take the blobs from this directory instead of next to the firmware")
 	fl.BoolVar(&f.network, "network", false, "update over the pod's network API instead of USB DFU: its USB network adapter "+

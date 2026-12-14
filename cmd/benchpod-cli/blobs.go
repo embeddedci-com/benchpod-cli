@@ -185,6 +185,10 @@ func installBlobs(ctx context.Context, console blobTarget, src blobSource, force
 
 // installBlobsList is installBlobs, returning the blobs it installed (for the firmware report).
 func installBlobsList(ctx context.Context, console blobTarget, src blobSource, force bool, only []string) ([]blobEntry, error) {
+	return installBlobsChecked(ctx, console, src, force, only, false)
+}
+
+func installBlobsChecked(ctx context.Context, console blobTarget, src blobSource, force bool, only []string, strict bool) ([]blobEntry, error) {
 	slots, err := console.Blobs(ctx)
 	if err != nil {
 		if errors.Is(err, serialconsole.ErrNoBlobSlots) {
@@ -232,6 +236,13 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 	todo = espLast(todo)
 	format2 := takesSigFormat2(ctx, console)
 	var done []blobEntry
+	release := ""
+	if strict {
+		release = strings.TrimPrefix(console.Release(ctx), "v")
+		if release == "" {
+			return nil, errors.New("cannot verify blobs without the running release")
+		}
+	}
 	reloaded := false
 	reload := func() {
 		if r, ok := console.(gatewareReloader); ok && !reloaded && installedGateware(done) {
@@ -247,7 +258,12 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 		if err != nil {
 			return done, err
 		}
-		manifest := checkBlobSignature(ctx, src, e, data, format2) // report only
+		manifest := checkBlobSignature(ctx, src, e, data, format2)
+		if strict {
+			if err := requireBlobRelease(e, manifest, data, release); err != nil {
+				return done, err
+			}
+		}
 		if manifest == nil && !format2 && hasOnlySig2(ctx, src, e.File) {
 			return done, errSig2Only(e.File)
 		}
@@ -291,7 +307,7 @@ func espLast(todo []blobEntry) []blobEntry {
 
 func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 	var dir, release, only string
-	var force, noBridgeUpdate bool
+	var force, noBridgeUpdate, verifyInstalled bool
 	cmd := &cobra.Command{
 		Use:   "install-blobs",
 		Short: "Install the gateware and ESP32-C3 images the pod's firmware goes with",
@@ -305,7 +321,7 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 			"connection gives is refused. By default they come from the GitHub release that matches\n" +
 			"the firmware the pod runs; --dir takes them from a local build (stm32h563/build/blobs).\n\n" +
 			"Each blob's signature (blob-*.bin.sig) is checked and reported, and handed to\n" +
-			"firmware that checks it too; for now a missing or failing one never stops an install.\n\n" +
+			"firmware that checks it too; with --verify-installed each upload requires a matching release signature.\n\n" +
 			"A slot that holds the release's bytes is installed again when the firmware reports it\n" +
 			"as outdated or missing, or refuses to run code from it (xip_seq: a dry-run compile,\n" +
 			"BP0108; xip and xip_prog: the xip self-test, BP0083). If the firmware still refuses it\n" +
@@ -318,6 +334,9 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 			"--no-bridge-update skips the push.",
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
+			if verifyInstalled && only != "" {
+				return usageErrorf("--verify-installed requires all slots, omit --only")
+			}
 			conn, err := g.blobConnection()
 			if err != nil {
 				return err
@@ -350,9 +369,12 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 			if err != nil && !errors.Is(err, serialconsole.ErrNoBlobSlots) {
 				return fmt.Errorf("install-blobs: %w", &blobStatusError{err: err})
 			}
-			installed, err := installBlobsList(ctx, target, src, force, sel)
+			installed, err := installBlobsChecked(ctx, target, src, force, sel, verifyInstalled)
 			if len(installed) > 0 {
 				g.reportFirmware(blobsEvent(ctx, target, before, installed))
+			}
+			if err == nil && verifyInstalled {
+				err = verifyFactorySlots(ctx, target, src)
 			}
 			if err == nil && force && !noBridgeUpdate && installedBlob(installed, "bridge") {
 				if c, ok := target.(podCommander); ok {
@@ -362,6 +384,7 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&verifyInstalled, "verify-installed", false, "require a complete current production slot set, matching hashes and successful XIP and compiler probes")
 	cmd.Flags().StringVar(&dir, "dir", "", "take the blobs from this directory (holding blobs-manifest.json)")
 	cmd.Flags().StringVar(&release, "release", "", "take the blobs from this firmware release tag (default: the one the pod runs)")
 	cmd.Flags().StringVar(&only, "only", "", "comma-separated slots to install (gw0, gw1, gw2, esp, xip, xip_prog, xip_seq; bridge on pods with Wi-Fi bridge support)")
