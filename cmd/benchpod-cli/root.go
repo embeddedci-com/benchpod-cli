@@ -168,6 +168,10 @@ func newRootCmd() *cobra.Command {
 			root.AddCommand(c)
 		}
 	}
+	for _, d := range distributionCommands() {
+		d.GroupID = "setup"
+		root.AddCommand(d)
+	}
 	// pflag writes a bool flag as --json[=true|false]; the plain form says the same in fewer characters.
 	cobra.AddTemplateFunc("flagUsages", func(fs *pflag.FlagSet) string {
 		return strings.ReplaceAll(fs.FlagUsages(), "[=true|false]", "")

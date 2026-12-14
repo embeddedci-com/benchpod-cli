@@ -27,6 +27,7 @@ import (
 const gettingStartedURL = "https://www.embeddedci.com/docs/benchpod-getting-started"
 
 func newSetupCmd(g *globalFlags) *cobra.Command {
+	var managed distOptions
 	var (
 		laVoltage     string
 		ssid          string
@@ -59,7 +60,20 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 			"discovering it. With --yes setup never prompts: it fails with a message naming\n" +
 			"the flag to pass when it needs an answer. Docs: " + gettingStartedURL,
 		Args: cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(c *cobra.Command, _ []string) error {
+			if managed.ai || managed.developer || managed.all {
+				for _, f := range []string{"ssid", "password-stdin", "la-voltage", "no-register", "yes", "connection"} {
+					if c.Flags().Changed(f) {
+						return usageErrorf("workstation setup cannot take --%s", f)
+					}
+				}
+				return managed.install(c)
+			}
+			for _, f := range []string{"from", "key", "release", "channel", "python"} {
+				if c.Flags().Changed(f) {
+					return usageErrorf("--%s needs --developer, --ai or --all", f)
+				}
+			}
 			opts := setupOpts{ssid: strings.TrimSpace(ssid), passwordStdin: passwordStdin,
 				noRegister: noRegister, yes: yes, ethernetWait: 2 * time.Minute}
 			if laVoltage != "" {
@@ -76,6 +90,7 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 			return runSetup(&realSetupEnv{g: g}, ui, opts)
 		},
 	}
+	managed.flags(cmd, true)
 	f := cmd.Flags()
 	f.StringVar(&laVoltage, "la-voltage", "", "board I/O voltage to set: 1.8V or 3.3V (default: keep the current one, or ask)")
 	f.StringVar(&ssid, "ssid", "", "join this Wi-Fi network when the pod has no network address")
