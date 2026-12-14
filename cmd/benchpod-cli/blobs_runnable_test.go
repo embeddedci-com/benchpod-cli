@@ -214,7 +214,9 @@ func TestRefusedWithOnlyTheExactCode(t *testing.T) {
 
 func TestFactorySlots(t *testing.T) {
 	dir, slots := releaseBlobs(t, "gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq")
-	check := func(p *runPod) error { return verifyFactorySlots(context.Background(), p, blobSource{base: dir}) }
+	check := func(p *runPod) error {
+		return checkFactoryReadback(context.Background(), p, blobSource{base: dir}, func(blobEntry) error { return nil })
+	}
 	if err := check(&runPod{slots: slots}); err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +240,7 @@ func TestFactoryBridgeWithoutEmbeddedExpectation(t *testing.T) {
 	bridge := &slots[len(slots)-1]
 	bridge.State = "unknown"
 	check := func() error {
-		return verifyFactorySlots(context.Background(), &runPod{slots: slots}, blobSource{base: dir})
+		return checkFactoryReadback(context.Background(), &runPod{slots: slots}, blobSource{base: dir}, func(blobEntry) error { return nil })
 	}
 	if err := check(); err != nil {
 		t.Fatal(err)
@@ -246,5 +248,13 @@ func TestFactoryBridgeWithoutEmbeddedExpectation(t *testing.T) {
 	bridge.SHA256 = ""
 	if check() == nil {
 		t.Fatal("unverified bridge passed")
+	}
+}
+
+func TestFactoryRejectsUnsignedMatchingSlots(t *testing.T) {
+	dir, slots := releaseBlobs(t, "gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq")
+	err := verifyFactorySlots(context.Background(), &runPod{slots: slots}, blobSource{base: dir})
+	if err == nil || !strings.Contains(err.Error(), "expected release-signed blob") {
+		t.Fatalf("expected unsigned refusal, got %v", err)
 	}
 }

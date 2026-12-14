@@ -187,6 +187,22 @@ func checkReinstalled(ctx context.Context, t blobTarget, src blobSource, done []
 // Factory acceptance needs positive evidence. The normal repair path also
 // works on older boards, where a missing probe alone cannot justify a write.
 func verifyFactorySlots(ctx context.Context, t blobTarget, src blobSource) error {
+	release := strings.TrimPrefix(t.Release(ctx), "v")
+	if release == "" {
+		return errors.New("cannot verify blobs without the running release")
+	}
+	format2 := takesSigFormat2(ctx, t)
+	return checkFactoryReadback(ctx, t, src, func(e blobEntry) error {
+		data, err := fetchBlob(ctx, src, e)
+		if err != nil {
+			return err
+		}
+		sig := checkBlobSignature(ctx, src, e, data, format2)
+		return requireBlobRelease(e, sig, data, release)
+	})
+}
+
+func checkFactoryReadback(ctx context.Context, t blobTarget, src blobSource, authenticate func(blobEntry) error) error {
 	c, ok := t.(podCommander)
 	if !ok {
 		return errors.New("cannot verify executable slots on this transport")
@@ -216,8 +232,11 @@ func verifyFactorySlots(ctx context.Context, t blobTarget, src blobSource) error
 		// manifest still has to establish the exact contents of this slot.
 		bridgeUnknown := s.Name == "bridge" && s.State == "unknown"
 		e, found := entries[s.Name]
-		if !found || e.Size <= 0 || e.SHA256 == "" || !sameBlob(s, e) || (s.State != "ok" && !bridgeUnknown) {
+		if !found || e.Size <= 0 || e.File != "blob-"+s.Name+".bin" || e.Version != s.Version || e.SHA256 == "" || !sameBlob(s, e) || (s.State != "ok" && !bridgeUnknown) {
 			return fmt.Errorf("slot %s failed release readback (%s)", s.Name, s.State)
+		}
+		if err := authenticate(e); err != nil {
+			return err
 		}
 	}
 	for _, n := range []string{"gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq"} {
