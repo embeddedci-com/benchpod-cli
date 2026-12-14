@@ -1202,7 +1202,7 @@ firmware versions represent the qualified combination. Check live hardware separ
 |---|---|
 | `--json` | Include the signed manifest content in machine-readable form |
 
-### `benchpod doctor`
+### `benchpod check`
 
 Recheck the installed signature, file digests, CLI version, Python package versions and dependencies.
 
