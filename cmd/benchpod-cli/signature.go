@@ -193,3 +193,14 @@ func podSigLine(rep serialconsole.SigReport) string {
 	}
 	return s
 }
+
+// Check the exact bytes we will send. The pod checks the extra format-2 tail.
+func requireBlobRelease(e blobEntry, sig, data []byte, release string) error {
+	target, known := fwsign.TargetByName(e.Name)
+	result, _, m := fwsign.Verify(sig, data, target, fwsign.ReleaseKeys())
+	if !known || target == fwsign.TargetFirmware || result != fwsign.ResultOK || m == nil ||
+		int(m.Version) != e.Version || m.ReleaseString() != release {
+		return fmt.Errorf("refusing %s: expected release-signed blob for %s, version %d (signature: %s)", e.Name, release, e.Version, result)
+	}
+	return nil
+}

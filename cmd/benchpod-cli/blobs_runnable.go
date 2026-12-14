@@ -174,7 +174,7 @@ func checkReinstalled(ctx context.Context, t blobTarget, src blobSource, done []
 			why = "the firmware reports it as " + s.State
 		}
 		if why == "" {
-			fmt.Fprintf(w, "blobs: %s: the firmware accepts it now\n", n)
+			fmt.Fprintf(w, "blobs: %s: no explicit refusal on recheck\n", n)
 			continue
 		}
 		fmt.Fprintf(w, "blobs: WARNING: %s is installed, but %s.\n"+
@@ -182,4 +182,81 @@ func checkReinstalled(ctx context.Context, t blobTarget, src blobSource, done []
 			"  (`benchpod install-blobs --force --release <its tag>`, or `--dir <build>/blobs` for a local build).\n",
 			n, why, src)
 	}
+}
+
+// Factory acceptance needs positive evidence. The normal repair path also
+// works on older boards, where a missing probe alone cannot justify a write.
+func verifyFactorySlots(ctx context.Context, t blobTarget, src blobSource) error {
+	release := strings.TrimPrefix(t.Release(ctx), "v")
+	if release == "" {
+		return errors.New("cannot verify blobs without the running release")
+	}
+	format2 := takesSigFormat2(ctx, t)
+	return checkFactoryReadback(ctx, t, src, func(e blobEntry) error {
+		data, err := fetchBlob(ctx, src, e)
+		if err != nil {
+			return err
+		}
+		sig := checkBlobSignature(ctx, src, e, data, format2)
+		return requireBlobRelease(e, sig, data, release)
+	})
+}
+
+func checkFactoryReadback(ctx context.Context, t blobTarget, src blobSource, authenticate func(blobEntry) error) error {
+	c, ok := t.(podCommander)
+	if !ok {
+		return errors.New("cannot verify executable slots on this transport")
+	}
+	slots, err := t.Blobs(ctx)
+	if err != nil {
+		return fmt.Errorf("read back blob slots: %w", err)
+	}
+	m, err := loadBlobsManifest(ctx, src)
+	if err != nil {
+		return err
+	}
+	entries := map[string]blobEntry{}
+	for _, e := range m.Blobs {
+		if _, dup := entries[e.Name]; dup {
+			return fmt.Errorf("duplicate manifest slot %s", e.Name)
+		}
+		entries[e.Name] = e
+	}
+	seen := map[string]bool{}
+	for _, s := range slots {
+		if seen[s.Name] {
+			return fmt.Errorf("duplicate pod slot %s", s.Name)
+		}
+		seen[s.Name] = true
+		// Firmware may have no built-in bridge expectation. The release
+		// manifest still has to establish the exact contents of this slot.
+		bridgeUnknown := s.Name == "bridge" && s.State == "unknown"
+		e, found := entries[s.Name]
+		if !found || e.Size <= 0 || e.File != "blob-"+s.Name+".bin" || e.Version != s.Version || e.SHA256 == "" || !sameBlob(s, e) || (s.State != "ok" && !bridgeUnknown) {
+			return fmt.Errorf("slot %s failed release readback (%s)", s.Name, s.State)
+		}
+		if err := authenticate(e); err != nil {
+			return err
+		}
+	}
+	for _, n := range []string{"gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq"} {
+		if !seen[n] {
+			return fmt.Errorf("required slot %s missing", n)
+		}
+	}
+	for _, image := range []string{"usb", "prog"} {
+		raw, err := c.Command(ctx, map[string]any{"cmd": "xip", "selftest": true, "image": image})
+		if err != nil {
+			return fmt.Errorf("XIP %s self-test: %w", image, err)
+		}
+		var result struct{ Selftest struct{ OK bool } }
+		if json.Unmarshal(raw, &result) != nil || !result.Selftest.OK {
+			return fmt.Errorf("XIP %s self-test not confirmed", image)
+		}
+	}
+	_, err = seq.Compile(ctx, c, &seq.Source{Text: probeSource}, true)
+	if err != nil {
+		return fmt.Errorf("sequence compiler probe: %w", err)
+	}
+	return nil
 }

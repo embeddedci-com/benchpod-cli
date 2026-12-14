@@ -60,7 +60,7 @@ func newSigLockCmd(g *globalFlags) *cobra.Command {
 		Short: "Show or tighten the pod's signature lock (format 2 only, key revocation)",
 		Long: "Show the pod's signature lock, or set one of its two locks. No command over the network\n" +
 			"undoes them: only `sig-lock clear confirm` on the pod's USB serial console clears them.\n" +
-			"A USB DFU install does not.\n\n" +
+			"After interrupted maintenance, verify the locks again. A full locked log may need USB service.\n\n" +
 			"  benchpod sig-lock                                    show the policy and the keys\n" +
 			"  benchpod sig-lock --require-pq [--force]             accept only format 2 manifests (.sig2)\n" +
 			"  benchpod sig-lock --revoke <id> --kind <kind>        refuse a signing key for good\n\n" +

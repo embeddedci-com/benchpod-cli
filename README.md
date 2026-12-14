@@ -483,7 +483,7 @@ Two settings the pod keeps in its config flash:
 | `off`        | nothing: no LAN listener, no mDNS. The cloud and USB keep working          |
 
 `sig-policy` (how firmware and blob signatures are treated) is always `required` from
-firmware 4.0: the pod installs only signed images on every path, and the policy cannot be
+firmware 4.0: the pod requires signed network updates (including USB networking), and the policy cannot be
 loosened (`BP0074`). Install firmware you built yourself over USB DFU (`benchpod flash-self
 ./fw.bin`).
 
@@ -2575,7 +2575,9 @@ embeddedci.com. See [Flashing the pod itself](#flashing-the-pod-itself-stm32-usb
 | `--wait`             | `1m` (60s)   | How long to wait for the pod to show up in DFU mode.          |
 | `--firmware-version` | (latest)     | Fetch this release tag instead of the latest.                 |
 | `--firmware-url`     | (latest)     | Download the firmware from this URL instead (https only).     |
-| `--allow-unsigned`   | off          | Flash a downloaded image whose signature is missing or fails (a local file is never refused). |
+| `--require-signature` | off | USB DFU only. Require a release key even for a local file. |
+| `--expected-release` | unset | Require a release signature for this exact tag, e.g. v4.1.3. |
+| `--allow-unsigned`   | off          | Flash a downloaded image whose signature is missing or fails (local development files are allowed by default). |
 | `--dfu-serial`       | the named pod's | Flash only the DFU device with this MCU serial (the serial `dfu-util -l` shows). |
 | `--any-dfu-device`   | off          | Flash the one DFU device present without checking whose it is (for a pod whose serial is unknown). |
 | `--addr`             | `0x08000000` | Flash base address (STM32 main flash).                        |
@@ -2641,6 +2643,7 @@ does the same after it installs the blobs. When the reload fails, restarting the
 | `--dir`     | (none)          | Take the blobs from this directory (holding `blobs-manifest.json`), e.g. `stm32h563/build/blobs`. |
 | `--only`    | (all)           | Comma-separated slots to install: `gw0`, `gw1`, `gw2` (the sensor emulation image, gateware v54+), `esp` (pods with a built-in ESP32-C3), `xip`, `xip_prog` and `xip_seq` (code the pod runs from its W25Q; `xip_prog` holds the chip protocols of `prog_flash`, `xip_seq` the sequence compiler). Only these slots are checked as described above. |
 | `--force`   | off             | Install even the blobs the pod already holds and runs (no checks first). |
+| `--verify-installed` | off | Require current production slots, matching hashes and successful XIP self-tests and compiler dry run. |
 | `--no-bridge-update` | off    | With `--force`: do not tell the pod to push the installed `bridge` image to its Wi-Fi bridge. |
 
 ### `benchpod dfu`

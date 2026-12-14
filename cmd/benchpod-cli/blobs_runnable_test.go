@@ -129,7 +129,7 @@ func TestInstallBlobsReinstallsASlotTheFirmwareRefuses(t *testing.T) {
 	if len(done) != 1 || done[0].Name != "xip_seq" || strings.Join(pod.uploaded, ",") != "xip_seq" {
 		t.Fatalf("installed %v (uploaded %v), want only xip_seq\n%s", done, pod.uploaded, out)
 	}
-	for _, want := range []string{"xip_seq holds the same bytes", "BP0108", "installing it again", "xip_seq: the firmware accepts it now"} {
+	for _, want := range []string{"xip_seq holds the same bytes", "BP0108", "installing it again", "xip_seq: no explicit refusal on recheck"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stderr lacks %q:\n%s", want, out)
 		}
@@ -209,5 +209,52 @@ func TestRefusedWithOnlyTheExactCode(t *testing.T) {
 	}
 	if r, why := refusedWith(&tcpclient.PodError{Code: "BP0108", Reason: "not installed"}, codeSeqBlobMissing); !r || why != "BP0108: not installed" {
 		t.Fatalf("BP0108: %v %q", r, why)
+	}
+}
+
+func TestFactorySlots(t *testing.T) {
+	dir, slots := releaseBlobs(t, "gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq")
+	check := func(p *runPod) error {
+		return checkFactoryReadback(context.Background(), p, blobSource{base: dir}, func(blobEntry) error { return nil })
+	}
+	if err := check(&runPod{slots: slots}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*runPod{{slots: slots[1:]}, {slots: slots, seqRefused: true}, {slots: slots, xipRefused: true}} {
+		if check(p) == nil {
+			t.Fatal("unverified slot passed")
+		}
+	}
+}
+
+func TestFactoryRejectsUnsignedUpload(t *testing.T) {
+	dir, slots := releaseBlobs(t, "gw0")
+	_, err := installBlobsChecked(context.Background(), &runPod{slots: slots}, blobSource{base: dir}, true, nil, true)
+	if err == nil || !strings.Contains(err.Error(), "expected release-signed blob") {
+		t.Fatalf("expected unsigned refusal, got %v", err)
+	}
+}
+
+func TestFactoryBridgeWithoutEmbeddedExpectation(t *testing.T) {
+	dir, slots := releaseBlobs(t, "gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq", "bridge")
+	bridge := &slots[len(slots)-1]
+	bridge.State = "unknown"
+	check := func() error {
+		return checkFactoryReadback(context.Background(), &runPod{slots: slots}, blobSource{base: dir}, func(blobEntry) error { return nil })
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	bridge.SHA256 = ""
+	if check() == nil {
+		t.Fatal("unverified bridge passed")
+	}
+}
+
+func TestFactoryRejectsUnsignedMatchingSlots(t *testing.T) {
+	dir, slots := releaseBlobs(t, "gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq")
+	err := verifyFactorySlots(context.Background(), &runPod{slots: slots}, blobSource{base: dir})
+	if err == nil || !strings.Contains(err.Error(), "expected release-signed blob") {
+		t.Fatalf("expected unsigned refusal, got %v", err)
 	}
 }
