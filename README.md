@@ -1193,7 +1193,115 @@ prints the whole entry. The exit code follows the code:
 A refusal without a code (a bad argument, a failure only a person reads) is printed word for
 word as the pod sent it, with exit code `3`. The CLI never reads a refusal's text.
 
+### `benchpod versions`
+
+Show the selected profile, local paths, installed components and target versions. The desktop and
+firmware versions represent the qualified combination. Check live hardware separately.
+
+| Flag | Meaning |
+|---|---|
+| `--json` | Include the signed manifest content in machine-readable form |
+
+### `benchpod doctor`
+
+Recheck the installed signature, file digests, CLI version, Python package versions and dependencies.
+
+| Flag | Meaning |
+|---|---|
+| `--pod` | Optionally compare status on a specific connection against firmware, gateware and API targets |
+
+### `benchpod update`
+
+Install into a new private environment and switch only after verification. Supply a feed on each
+update. Omitting profile and channel keeps the current ones. No pod or global packages are changed.
+
+| Flag | Meaning |
+|---|---|
+| `--from` | HTTPS feed or offline directory, also BENCHPOD_DIST_SOURCE |
+| `--key` | Independently trusted Ed25519 public PEM, also BENCHPOD_DIST_KEY |
+| `--release` | Request the exact numeric distribution version |
+| `--channel` | stable, preview or dev |
+| `--developer` | Managed SDK and OpenHTF |
+| `--ai` | Managed SDK and MCP |
+| `--all` | Managed SDK, MCP and OpenHTF |
+| `--python` | Python matching the signed major.minor version |
+
+### `benchpod rollback`
+
+Check and reactivate the previous managed environment. Existing processes continue until restarted.
+The highest accepted sequence for each channel remains in force.
+
+### `benchpod managed TOOL [ARGS...]`
+
+Run `cli`, `python`, `mcp` or `desktop /absolute/path/to/executable` with the managed components.
+For example, `benchpod managed cli --version`. The bootstrap binary stays in place.
+Desktop uses its existing CLI and MCP command overrides and needs a path without spaces.
+
+### `benchpod dist`
+
+Work with signed distribution feeds. Set BENCHPOD_DIST_HOME to an absolute path for a separate
+test environment. The default is ~/.embeddedci/distributions. Keep that directory private.
+Obtain your trusted key separately from the feed. The initial installation saves the key locally.
+
+### `benchpod dist verify`
+
+Verify the manifest for this platform and every artifact without activating anything.
+
+| Flag | Meaning |
+|---|---|
+| `--from` | HTTPS feed or offline directory, also BENCHPOD_DIST_SOURCE |
+| `--key` | Independently trusted Ed25519 public PEM, also BENCHPOD_DIST_KEY |
+| `--release` | Request the exact numeric distribution version |
+| `--channel` | stable, preview or dev |
+
+### `benchpod dist mirror`
+
+Copy the verified selection to a fresh directory. Transfer it to a machine with matching OS,
+architecture and Python. Use the directory as the feed root without specifying a release.
+
+| Flag | Meaning |
+|---|---|
+| `--from` | HTTPS feed or offline directory, also BENCHPOD_DIST_SOURCE |
+| `--key` | Independently trusted Ed25519 public PEM, also BENCHPOD_DIST_KEY |
+| `--release` | Request the exact numeric distribution version |
+| `--channel` | stable, preview or dev |
+| `--dest` | New directory for an offline copy |
+
+### `benchpod plugin`
+
+Configure an AI client to run the managed MCP environment.
+
+### `benchpod plugin install CLIENT`
+
+Choose `claude` or `codex` for user-level MCP registration via the client CLI, `cursor` for
+~/.cursor/mcp.json or `desktop` for the verified Claude Desktop extension path. Approve any
+client prompts. The first three use the benchpod-managed server name and follow the current
+environment on restart. Avoid enabling a second copy through a marketplace.
+
+| Flag | Meaning |
+|---|---|
+| `--native` | Claude Code or Codex only. Clone the signed manifest’s plugin commit and register its local marketplace. Requires Git and network. Native plugins use their own runtime and update independently. Choose either native or direct registration to avoid duplicate tools. |
+| `--dry-run` | Print the intended registration without applying it |
+
 ### `benchpod setup`
+
+For a workstation only, choose one profile below. For example,
+`benchpod setup --all --from ./offline --key ./trusted.pem`. This requires the matching
+Python with venv and pip. All files are cached for verification and recovery. Firmware,
+desktop and hosted assets are staged for their own installers. Start managed commands with
+`benchpod managed`. Without a profile, setup runs the original hardware wizard.
+
+| Flag | Meaning |
+|---|---|
+| `--from` | HTTPS feed or offline directory, also BENCHPOD_DIST_SOURCE |
+| `--key` | Independently trusted Ed25519 public PEM, also BENCHPOD_DIST_KEY |
+| `--release` | Request the exact numeric distribution version |
+| `--channel` | stable, preview or dev |
+| `--developer` | Managed SDK and OpenHTF |
+| `--ai` | Managed SDK and MCP |
+| `--all` | Managed SDK, MCP and OpenHTF |
+| `--python` | Python matching the signed major.minor version |
+
 
 Guided first-time setup. It walks the getting-started steps in order and skips each
 one that is already done:
