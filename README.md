@@ -1208,7 +1208,15 @@ Recheck the installed signature, file digests, CLI version, Python package versi
 
 | Flag | Meaning |
 |---|---|
+| `--json` | Print a machine-readable report. Check the exit status and Stage on failure. |
+| `--verbose` | Include Python version, platform, file count and total verified bytes |
 | `--pod` | Optionally compare status on a specific connection against firmware, gateware and API targets |
+
+### `benchpod support-bundle`
+
+Save a local report with `benchpod support-bundle > support.json`. Review it before sharing.
+It includes only status, platform, version targets, profile, sizes and counts. No pod is contacted.
+The command succeeds if it can write the report, including when OK is false.
 
 ### `benchpod update`
 
@@ -1217,6 +1225,7 @@ update. Omitting profile and channel keeps the current ones. No pod or global pa
 
 | Flag | Meaning |
 |---|---|
+| `--repair` | Reinstall the same signed manifest and profile from the original mirror or exact --channel and --release. Keeps rollback history. |
 | `--from` | HTTPS feed or offline directory, also BENCHPOD_DIST_SOURCE |
 | `--key` | Independently trusted Ed25519 public PEM, also BENCHPOD_DIST_KEY |
 | `--release` | Request the exact numeric distribution version |
@@ -1242,6 +1251,16 @@ Desktop uses its existing CLI and MCP command overrides and needs a path without
 Work with signed distribution feeds. Set BENCHPOD_DIST_HOME to an absolute path for a separate
 test environment. The default is ~/.embeddedci/distributions. Keep that directory private.
 Obtain your trusted key separately from the feed. The initial installation saves the key locally.
+
+### `benchpod dist cleanup`
+
+Stop programs using older environments first. The current and previous toolsets are retained.
+Only directories recorded as retired by this manager are eligible.
+
+| Flag | Meaning |
+|---|---|
+| `--dry-run` | Preview eligible directories (default) |
+| `--apply` | Delete the listed retired installations |
 
 ### `benchpod dist verify`
 
