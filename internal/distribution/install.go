@@ -2,6 +2,7 @@ package distribution
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -11,15 +12,20 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
-type Manager struct{ Home, Key, Source, Channel, Release, Python string }
+type Manager struct {
+	Home, Key, Source, Channel, Release, Python string
+	Repair                                      bool
+}
 type entry struct{ Dir, Profile, Hash string }
 type state struct {
 	Key               ed25519.PublicKey
 	Current, Previous entry
 	High              map[string]int64
 	Releases          map[string]string
+	Retired           []string
 }
 type Installation struct {
 	*Bundle
@@ -71,6 +77,12 @@ func (m Manager) refresh(s state) (*Bundle, error) {
 	if old != "" && old != hash(b.raw) {
 		return nil, errors.New("a known release ID changed")
 	}
+	if m.Repair {
+		if hash(b.raw) != s.Current.Hash {
+			return nil, errors.New("repair requires the exact installed manifest. Supply --release and --channel or use the original offline mirror")
+		}
+		return b, nil
+	}
 	if b.Sequence < s.High[channel] || (b.Sequence == s.High[channel] && old == "") {
 		return nil, errors.New("stale or conflicting channel sequence; use rollback for a local restore")
 	}
@@ -108,22 +120,19 @@ func (m Manager) Current() (*Installation, error) {
 	return m.installed(s, s.Current)
 }
 func (m Manager) change(fn func(*state) error) error {
-	if !filepath.IsAbs(m.Home) {
-		return errors.New("distribution home must be absolute")
-	}
-	if e := os.MkdirAll(m.Home, 0700); e != nil {
+	lock, e := m.lock()
+	if e != nil {
 		return e
 	}
-	lock := filepath.Join(m.Home, "busy")
-	if e := os.Mkdir(lock, 0700); e != nil {
-		return fmt.Errorf("another update or stale lock: %w", e)
-	}
-	defer os.Remove(lock)
+	defer lock.Close()
+
 	s, e := m.state()
 	if e != nil {
 		return e
 	}
-	if e = fn(&s); e != nil {
+	if e = fn(&s); e == errUnchanged {
+		return nil
+	} else if e != nil {
 		return e
 	}
 	f, e := os.CreateTemp(m.Home, ".state-")
@@ -158,6 +167,9 @@ func (m Manager) Rollback() error {
 }
 func (m Manager) Install(profile string) error {
 	return m.change(func(s *state) error {
+		if m.Repair && (s.Current.Dir == "" || profile != "") {
+			return errors.New("repair requires an existing installation and keeps its profile")
+		}
 		if profile == "" {
 			profile = s.Current.Profile
 		}
@@ -175,7 +187,7 @@ func (m Manager) Install(profile string) error {
 		if e != nil {
 			return e
 		}
-		if s.Current.Hash == hash(b.raw) && profile == s.Current.Profile {
+		if !m.Repair && s.Current.Hash == hash(b.raw) && profile == s.Current.Profile {
 			i, err := m.installed(*s, s.Current)
 			if err != nil {
 				return err
@@ -201,9 +213,17 @@ func (m Manager) Install(profile string) error {
 		if e = i.prepare(m.Python); e != nil {
 			return e
 		}
-		s.Previous = s.Current
+		retired := s.Previous
+		if m.Repair {
+			retired = s.Current
+		} else {
+			s.Previous = s.Current
+		}
+		if retired.Dir != "" {
+			s.Retired = append(s.Retired, retired.Dir)
+		}
 		s.Current = entry{filepath.Base(dir), profile, hash(b.raw)}
-		s.High[b.Channel] = b.Sequence
+		s.High[b.Channel] = max(s.High[b.Channel], b.Sequence)
 		s.Releases[b.Channel+"/"+b.Release] = hash(b.raw)
 		done = true
 		return nil
@@ -233,7 +253,9 @@ func (i *Installation) Path(tool string) (string, error) {
 }
 
 func run(tool string, args ...string) error {
-	c := exec.Command(tool, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, tool, args...)
 	c.Env = append(os.Environ(), "PIP_CONFIG_FILE="+os.DevNull, "PYTHONNOUSERSITE=1")
 	if out, e := c.CombinedOutput(); e != nil {
 		return fmt.Errorf("%s: %w: %s", filepath.Base(tool), e, out)
@@ -286,7 +308,9 @@ func (i *Installation) environment() error {
 		return fmt.Errorf("installed versions disagree with manifest: %w", err)
 	}
 	cli, _ := i.Path("cli")
-	out, e := exec.Command(cli, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, e := exec.CommandContext(ctx, cli, "--version").Output()
 	words := strings.Fields(string(out))
 	if e != nil || len(words) == 0 || strings.TrimPrefix(words[len(words)-1], "v") != i.Versions["cli"] {
 		return errors.New("managed CLI version does not match manifest")

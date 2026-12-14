@@ -90,9 +90,10 @@ func versions(c *cobra.Command, m dist.Manager, asJSON bool) error {
 func distributionCommands() []*cobra.Command {
 	var u, copyOpts, verifyOpts distOptions
 	var jsonOutput bool
-	var dest, pod string
+	var dest string
 	update := &cobra.Command{Use: "update", Short: "Install a verified workstation distribution without touching hardware", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error { return u.install(c) }}
 	u.flags(update, true)
+	update.Flags().BoolVar(&u.Repair, "repair", false, "Rebuild this exact installation, retaining the rollback target")
 	rollback := &cobra.Command{Use: "rollback", Short: "Restore the previous managed workstation environment", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
 		m := distManager()
 		if e := m.Rollback(); e != nil {
@@ -102,42 +103,7 @@ func distributionCommands() []*cobra.Command {
 	}}
 	show := &cobra.Command{Use: "versions", Short: "Show managed versions and signed compatibility targets", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error { return versions(c, distManager(), jsonOutput) }}
 	show.Flags().BoolVar(&jsonOutput, "json", false, "Print the installed manifest and directory")
-	check := &cobra.Command{Use: "check", Short: "Verify the managed installation and optionally compare a pod", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
-		m := distManager()
-		i, e := m.Current()
-		if e != nil {
-			return e
-		}
-		if e = i.Check(); e != nil {
-			return e
-		}
-		if e = versions(c, m, false); e != nil {
-			return e
-		}
-		c.Println("Artifact signatures, hashes and Python dependencies verified.")
-		if pod != "" {
-			cli, _ := i.Path("cli")
-			cmd := exec.Command(cli, "status", "--json", "--connection", pod)
-			cmd.Env = append(os.Environ(), "BENCHPOD_NO_FIRMWARE_REPORT=1")
-			raw, err := cmd.Output()
-			if err != nil {
-				return fmt.Errorf("pod status: %w", err)
-			}
-			var st struct {
-				Version       string
-				Gateware, API int
-			}
-			if json.Unmarshal(raw, &st) != nil || st.Version == "" {
-				return errors.New("need JSON status over USB network, LAN or cloud")
-			}
-			c.Printf("Pod reports firmware %s, gateware %d, API %d\n", st.Version, st.Gateware, st.API)
-			if st.Version != i.Versions["fw"] || st.Gateware != i.Gateware || st.API != i.ClientAPI {
-				return errors.New("pod differs from distribution targets; review compatibility before updating")
-			}
-		}
-		return nil
-	}}
-	check.Flags().StringVar(&pod, "pod", "", "Read-only comparison using the specified connection")
+	check, support := healthCommands()
 	group := &cobra.Command{Use: "dist", Short: "Verify or copy a signed platform bundle"}
 	verify := &cobra.Command{Use: "verify", Short: "Verify metadata and every artifact without installing", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
 		verifyOpts.resolve(c)
@@ -162,7 +128,7 @@ func distributionCommands() []*cobra.Command {
 	}}
 	copyOpts.flags(mirror, false)
 	mirror.Flags().StringVar(&dest, "dest", "", "New offline feed directory")
-	group.AddCommand(verify, mirror)
+	group.AddCommand(verify, mirror, cleanupCommand(distManager()))
 	managed := &cobra.Command{Use: "managed TOOL [ARGS...]", Short: "Run managed cli, python, mcp or an installed desktop executable", DisableFlagParsing: true, Args: cobra.MinimumNArgs(1), RunE: func(c *cobra.Command, a []string) error {
 		i, e := distManager().Current()
 		if e != nil {
@@ -181,7 +147,7 @@ func distributionCommands() []*cobra.Command {
 			if len(strings.Fields(mcp)) != 1 {
 				return errors.New("desktop requires BENCHPOD_DIST_HOME without whitespace")
 			}
-			cmd = exec.Command(a[1], a[2:]...)
+			cmd = exec.CommandContext(c.Context(), a[1], a[2:]...)
 			cmd.Env = append(os.Environ(), "BENCHPOD_CLI_COMMAND="+cli, "BENCHPOD_MCP_COMMAND="+mcp)
 		} else {
 			if a[0] == "plugin" {
@@ -191,7 +157,7 @@ func distributionCommands() []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			cmd = exec.Command(tool, a[1:]...)
+			cmd = exec.CommandContext(c.Context(), tool, a[1:]...)
 		}
 		return attached(cmd)
 	}}
@@ -226,7 +192,7 @@ func distributionCommands() []*cobra.Command {
 	add.Flags().BoolVar(&dry, "dry-run", false, "Preview client configuration without writing it")
 	add.Flags().BoolVar(&native, "native", false, "Install the pinned native marketplace plugin (requires Git and network)")
 	plugins.AddCommand(add)
-	return []*cobra.Command{update, rollback, show, check, group, managed, plugins}
+	return []*cobra.Command{update, rollback, show, check, support, group, managed, plugins}
 }
 func attached(cmd *exec.Cmd) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
