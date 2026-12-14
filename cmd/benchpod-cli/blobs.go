@@ -115,8 +115,10 @@ func fetchBlob(ctx context.Context, src blobSource, e blobEntry) ([]byte, error)
 }
 
 // blobsToInstall picks the manifest entries a pod lacks: its slot is empty or holds something
-// else. force installs every blob the manifest has.
-func blobsToInstall(m blobsManifest, slots []serialconsole.BlobSlot, force bool) []blobEntry {
+// else, or holds the same bytes but is named in reinstall (reinstallReasons: the firmware
+// reports it as outdated or missing, or will not run it). force installs every blob the
+// manifest has.
+func blobsToInstall(m blobsManifest, slots []serialconsole.BlobSlot, force bool, reinstall map[string]string) []blobEntry {
 	have := map[string]serialconsole.BlobSlot{}
 	for _, s := range slots {
 		have[s.Name] = s
@@ -130,7 +132,7 @@ func blobsToInstall(m blobsManifest, slots []serialconsole.BlobSlot, force bool)
 		if !ok {
 			continue // a slot this firmware does not know
 		}
-		if force || !strings.EqualFold(s.SHA256, e.SHA256) || s.Size != e.Size {
+		if force || !sameBlob(s, e) || reinstall[e.Name] != "" {
 			out = append(out, e)
 		}
 	}
@@ -194,23 +196,38 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 	if err != nil {
 		return nil, err
 	}
-	todo := blobsToInstall(m, slots, force)
-	if len(only) > 0 {
-		keep := map[string]bool{}
-		for _, n := range only {
-			keep[strings.TrimSpace(n)] = true
-		}
-		var f []blobEntry
-		for _, e := range todo {
-			if keep[e.Name] {
-				f = append(f, e)
+	keep := map[string]bool{}
+	for _, n := range only {
+		keep[strings.TrimSpace(n)] = true
+	}
+	selected := func(name string) bool { return len(keep) == 0 || keep[name] }
+	var reasons map[string]string
+	if !force {
+		// Slots that hold the release's bytes: check that the firmware runs them.
+		var held []string
+		for _, e := range m.Blobs {
+			for _, s := range slots {
+				if s.Name == e.Name && sameBlob(s, e) && selected(e.Name) {
+					held = append(held, e.Name)
+				}
 			}
 		}
-		todo = f
+		reasons = reinstallReasons(m, slots, refusedSlots(ctx, console, slots, held))
+	}
+	var todo []blobEntry
+	for _, e := range blobsToInstall(m, slots, force, reasons) {
+		if selected(e.Name) {
+			todo = append(todo, e)
+		}
 	}
 	if len(todo) == 0 {
 		fmt.Fprintln(os.Stderr, "blobs: the pod already holds every blob this firmware goes with")
 		return nil, nil
+	}
+	for _, e := range todo {
+		if why := reasons[e.Name]; why != "" {
+			fmt.Fprintf(os.Stderr, "blobs: %s holds the same bytes as %s, but %s: installing it again\n", e.Name, src, why)
+		}
 	}
 	todo = espLast(todo)
 	format2 := takesSigFormat2(ctx, console)
@@ -253,6 +270,7 @@ func installBlobsList(ctx context.Context, console blobTarget, src blobSource, f
 		done = append(done, e)
 	}
 	reload()
+	checkReinstalled(ctx, console, src, done, reasons, os.Stderr)
 	return done, nil
 }
 
@@ -288,6 +306,10 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 			"the firmware the pod runs; --dir takes them from a local build (stm32h563/build/blobs).\n\n" +
 			"Each blob's signature (blob-*.bin.sig) is checked and reported, and handed to\n" +
 			"firmware that checks it too; for now a missing or failing one never stops an install.\n\n" +
+			"A slot that holds the release's bytes is installed again when the firmware reports it\n" +
+			"as outdated or missing, or refuses to run code from it (xip_seq: a dry-run compile,\n" +
+			"BP0108; xip and xip_prog: the xip self-test, BP0083). If the firmware still refuses it\n" +
+			"afterwards, a warning says the blobs belong to another firmware build.\n\n" +
 			"With --force, after it writes the \"bridge\" slot (the Wi-Fi bridge's firmware), it tells\n" +
 			"the pod to push that image to the bridge on its Ethernet port, even an older or EMC test\n" +
 			"image ({\"cmd\":\"wifi_bridge\",\"action\":\"update\"}), and waits up to a minute for the\n" +
@@ -343,7 +365,7 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&dir, "dir", "", "take the blobs from this directory (holding blobs-manifest.json)")
 	cmd.Flags().StringVar(&release, "release", "", "take the blobs from this firmware release tag (default: the one the pod runs)")
 	cmd.Flags().StringVar(&only, "only", "", "comma-separated slots to install (gw0, gw1, gw2, esp, xip, xip_prog, xip_seq; bridge on pods with Wi-Fi bridge support)")
-	cmd.Flags().BoolVar(&force, "force", false, "install even blobs the pod already holds")
+	cmd.Flags().BoolVar(&force, "force", false, "install even blobs the pod already holds and runs (no checks first)")
 	cmd.Flags().BoolVar(&noBridgeUpdate, "no-bridge-update", false, "with --force: do not tell the pod to push the installed bridge image to its Wi-Fi bridge")
 	return cmd
 }

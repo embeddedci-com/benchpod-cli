@@ -55,11 +55,11 @@ func TestBlobsToInstall(t *testing.T) {
 		{Name: "esp", State: "missing"},
 		{Name: "gw2", State: "missing"},
 	}
-	got := blobsToInstall(m, slots, false)
+	got := blobsToInstall(m, slots, false, nil)
 	if len(got) != 3 || got[0].Name != "gw1" || got[1].Name != "esp" || got[2].Name != "gw2" {
 		t.Fatalf("to install: %+v", got)
 	}
-	if all := blobsToInstall(m, slots, true); len(all) != 4 {
+	if all := blobsToInstall(m, slots, true, nil); len(all) != 4 {
 		t.Fatalf("force installs %d, want 4", len(all))
 	}
 }

@@ -2603,6 +2603,16 @@ blob's signature is reported; for now a missing or failing one never stops it.
 When the pod does not list its blob slots (its `blob_status` command fails), it installs
 nothing and exits non-zero with the pod's reason.
 
+A slot that holds the release's bytes (same SHA-256 and size) is not always one the firmware
+runs, for example after a local dev build had installed the same image. So it also installs a
+slot again, with a line that says why, when the firmware reports it as `outdated` or `missing`
+in `blob_status`, or refuses to run code from it: for `xip_seq` it compiles a one-line sequence as
+a dry run (refused with BP0108), for `xip` and `xip_prog` it runs the `xip` self-test (refused
+with BP0083; skipped on boards that cannot run code from the W25Q). Afterwards it checks those
+slots again and prints a warning when the firmware still refuses one: the blobs then belong to
+another firmware build than the one the pod runs. `flash-self` does the same when it installs
+the blobs.
+
 The `bridge` slot holds the Wi-Fi bridge's firmware (pods with Wi-Fi bridge support; select it
 with `--only bridge`, add `--force` to rewrite an identical image). With `--force`, after it writes that slot, the CLI
 sends `{"cmd":"wifi_bridge","action":"update"}` so the pod pushes the image to the bridge
@@ -2629,8 +2639,8 @@ does the same after it installs the blobs. When the reload fails, restarting the
 |-------------|-----------------|----------------------------------------------------------------|
 | `--release` | (the pod's)     | Take the blobs from this firmware release tag.                 |
 | `--dir`     | (none)          | Take the blobs from this directory (holding `blobs-manifest.json`), e.g. `stm32h563/build/blobs`. |
-| `--only`    | (all)           | Comma-separated slots to install: `gw0`, `gw1`, `gw2` (the sensor emulation image, gateware v54+), `esp` (pods with a built-in ESP32-C3), `xip` and `xip_prog` (code the pod runs from its W25Q; `xip_prog` holds the chip protocols of `prog_flash`). |
-| `--force`   | off             | Install even the blobs the pod already holds.                  |
+| `--only`    | (all)           | Comma-separated slots to install: `gw0`, `gw1`, `gw2` (the sensor emulation image, gateware v54+), `esp` (pods with a built-in ESP32-C3), `xip`, `xip_prog` and `xip_seq` (code the pod runs from its W25Q; `xip_prog` holds the chip protocols of `prog_flash`, `xip_seq` the sequence compiler). Only these slots are checked as described above. |
+| `--force`   | off             | Install even the blobs the pod already holds and runs (no checks first). |
 | `--no-bridge-update` | off    | With `--force`: do not tell the pod to push the installed `bridge` image to its Wi-Fi bridge. |
 
 ### `benchpod dfu`
