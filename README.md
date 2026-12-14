@@ -3454,3 +3454,13 @@ cross-platform break is caught before tagging.
 | `internal/serverapi/`      | HTTP client for `embeddedci-server` (device-login, refresh).                  |
 | `internal/authstore/`      | Token cache (`~/.config/benchpod-cli/token.json`).                            |
 | `internal/ci/`             | `benchpod ci`: the `benchpod-ci.yaml` format, run.json, JUnit and `go test -json` readers, traces, diff. |
+| `internal/seq/` | Timed sequences: finds a Python function and runs it on the pod's own clock (`sequence`). |
+| `internal/sensors/` | Sensor definitions and stimuli, library version, and the pod's `sensor_*` commands. |
+| `internal/progdev/` | Chip table and logic for the pod's `prog_flash` (generated from embeddedci-python). |
+| `internal/detect/` | ID table and mapping behind `benchpod detect` (SWD, JTAG, USB to chip name). |
+| `internal/errcatalog/` | Firmware error catalog (BP codes), synced by `scripts/sync-error-catalog.sh`. |
+| `internal/cloudpod/` | Sends pod commands through embeddedci.com instead of the LAN port. |
+| `internal/fwsign/` | Checks the signed manifests of firmware release assets. |
+| `internal/expansion/` | GPIO expander chips and reading their pins over the pod's I2C master. |
+| `internal/currentmonitor/` | External INA current monitors over the pod's I2C master. |
+| `internal/features/` | Firmware and gateware feature table, synced by `scripts/sync-feature-map.sh`. |
