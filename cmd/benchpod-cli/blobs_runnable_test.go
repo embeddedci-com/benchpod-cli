@@ -232,3 +232,19 @@ func TestFactoryRejectsUnsignedUpload(t *testing.T) {
 		t.Fatalf("expected unsigned refusal, got %v", err)
 	}
 }
+
+func TestFactoryBridgeWithoutEmbeddedExpectation(t *testing.T) {
+	dir, slots := releaseBlobs(t, "gw0", "gw1", "gw2", "xip", "xip_prog", "xip_seq", "bridge")
+	bridge := &slots[len(slots)-1]
+	bridge.State = "unknown"
+	check := func() error {
+		return verifyFactorySlots(context.Background(), &runPod{slots: slots}, blobSource{base: dir})
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	bridge.SHA256 = ""
+	if check() == nil {
+		t.Fatal("unverified bridge passed")
+	}
+}

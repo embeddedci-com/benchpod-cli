@@ -212,11 +212,11 @@ func verifyFactorySlots(ctx context.Context, t blobTarget, src blobSource) error
 			return fmt.Errorf("duplicate pod slot %s", s.Name)
 		}
 		seen[s.Name] = true
-		if s.Name == "bridge" && s.State == "unknown" {
-			continue
-		}
+		// Firmware may have no built-in bridge expectation. The release
+		// manifest still has to establish the exact contents of this slot.
+		bridgeUnknown := s.Name == "bridge" && s.State == "unknown"
 		e, found := entries[s.Name]
-		if !found || e.Size <= 0 || e.SHA256 == "" || !sameBlob(s, e) || s.State != "ok" {
+		if !found || e.Size <= 0 || e.SHA256 == "" || !sameBlob(s, e) || (s.State != "ok" && !bridgeUnknown) {
 			return fmt.Errorf("slot %s failed release readback (%s)", s.Name, s.State)
 		}
 	}
