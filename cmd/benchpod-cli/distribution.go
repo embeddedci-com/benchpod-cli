@@ -102,7 +102,7 @@ func distributionCommands() []*cobra.Command {
 	}}
 	show := &cobra.Command{Use: "versions", Short: "Show managed versions and signed compatibility targets", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error { return versions(c, distManager(), jsonOutput) }}
 	show.Flags().BoolVar(&jsonOutput, "json", false, "Print the installed manifest and directory")
-	doctor := &cobra.Command{Use: "doctor", Short: "Verify the managed installation and optionally compare a pod", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
+	check := &cobra.Command{Use: "check", Short: "Verify the managed installation and optionally compare a pod", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
 		m := distManager()
 		i, e := m.Current()
 		if e != nil {
@@ -137,7 +137,7 @@ func distributionCommands() []*cobra.Command {
 		}
 		return nil
 	}}
-	doctor.Flags().StringVar(&pod, "pod", "", "Read-only comparison using the specified connection")
+	check.Flags().StringVar(&pod, "pod", "", "Read-only comparison using the specified connection")
 	group := &cobra.Command{Use: "dist", Short: "Verify or copy a signed platform bundle"}
 	verify := &cobra.Command{Use: "verify", Short: "Verify metadata and every artifact without installing", Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
 		verifyOpts.resolve(c)
@@ -226,7 +226,7 @@ func distributionCommands() []*cobra.Command {
 	add.Flags().BoolVar(&dry, "dry-run", false, "Preview client configuration without writing it")
 	add.Flags().BoolVar(&native, "native", false, "Install the pinned native marketplace plugin (requires Git and network)")
 	plugins.AddCommand(add)
-	return []*cobra.Command{update, rollback, show, doctor, group, managed, plugins}
+	return []*cobra.Command{update, rollback, show, check, group, managed, plugins}
 }
 func attached(cmd *exec.Cmd) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
