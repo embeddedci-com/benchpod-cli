@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,7 +76,7 @@ func (c *rfClient) call(ctx context.Context, method, path string, body map[strin
 }
 
 func newRFCmd(g *globalFlags) *cobra.Command {
-	cmd := &cobra.Command{Use: "rf", Short: "Inspect and exercise a dedicated BenchPod RF agent"}
+	cmd := &cobra.Command{Use: "rf", Short: "Inspect and exercise a dedicated EmbeddedCI RF agent"}
 	var token, ca string
 	var compact bool
 	cmd.PersistentFlags().StringVar(&token, "board-token", "", "agent token (prefer RF_TOKEN)")
@@ -122,11 +123,33 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 	}})
 	add := func(parent *cobra.Command, name, desc, path string, scan bool) {
 		sub := &cobra.Command{Use: name + " [board]", Short: desc, Args: cobra.MaximumNArgs(1)}
-		var filter string
+		var filter, digest, wifiID string
+		var verifyOnly bool
+		update := path == "/radios/ble1/firmware/update"
+		if update {
+			sub.Flags().StringVar(&digest, "sha256", "", "trusted SHA-256 of the operator-staged Nordic image")
+			sub.Flags().BoolVar(&verifyOnly, "verify-only", false, "validate the staged image without transferring it")
+		}
+		if scan && strings.Contains(path, "/wifi/") {
+			sub.Flags().StringVar(&wifiID, "radio", "wifi1", "Wi-Fi radio (wifi1 or wifi2)")
+		}
 		if scan {
 			sub.Flags().StringVar(&filter, "name", "", "exact BLE name or Wi-Fi SSID")
 		}
 		sub.RunE = func(c *cobra.Command, args []string) (err error) {
+			endpoint := path
+			if update {
+				decoded, e := hex.DecodeString(digest)
+				if e != nil || len(decoded) != 32 {
+					return errors.New("provide the expected image digest with --sha256")
+				}
+			}
+			if wifiID != "" {
+				if wifiID != "wifi1" && wifiID != "wifi2" {
+					return errors.New("expected wifi1 or wifi2")
+				}
+				endpoint = strings.Replace(path, "/wifi1/", "/"+wifiID+"/", 1)
+			}
 			board := os.Getenv("RF_CONNECTION")
 			if len(args) == 1 {
 				board = args[0]
@@ -162,8 +185,13 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 			client := rfClient{origin: origin, token: t, client: &http.Client{Transport: transport, Timeout: g.effectiveTimeout(20 * time.Second), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 			method := "GET"
 			var payload map[string]any
-			if scan {
-				lease, acquireErr := client.call(c.Context(), "POST", "/lease", map[string]any{"who": "benchpod-cli", "ttl_s": 45})
+			if scan || update {
+				ttl := 45
+				if update {
+					ttl = 120
+					client.client.Timeout = g.effectiveTimeout(95 * time.Second)
+				}
+				lease, acquireErr := client.call(c.Context(), "POST", "/lease", map[string]any{"who": "benchpod-cli", "ttl_s": ttl})
 				if acquireErr != nil {
 					return acquireErr
 				}
@@ -178,13 +206,15 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 					}
 				}()
 				method = "POST"
-				key := "name"
-				if strings.Contains(path, "/wifi/") {
-					key = "ssid"
+				if update {
+					payload = map[string]any{"sha256": strings.ToLower(digest), "verify_only": verifyOnly}
+				} else if wifiID != "" {
+					payload = map[string]any{"ssid": filter}
+				} else {
+					payload = map[string]any{"name": filter}
 				}
-				payload = map[string]any{key: filter}
 			}
-			out, err := client.call(c.Context(), method, path, payload)
+			out, err := client.call(c.Context(), method, endpoint, payload)
 			if err != nil {
 				return err
 			}
@@ -194,6 +224,10 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 	}
 	add(cmd, "status", "Show agent status and radio inventory", "/status", false)
 	add(cmd, "capabilities", "Show callable RF operations", "/capabilities", false)
+	firmware := &cobra.Command{Use: "firmware", Short: "Inspect or update the dedicated Nordic RF peer"}
+	add(firmware, "status", "Show the running firmware and the operator-staged image", "/radios/ble1/firmware", false)
+	add(firmware, "update", "Install the staged image after physical RESET, or verify it offline", "/radios/ble1/firmware/update", false)
+	cmd.AddCommand(firmware)
 	for _, kind := range []string{"ble", "wifi"} {
 		radio := &cobra.Command{Use: kind, Short: "Use the dedicated " + kind + " fixture"}
 		add(radio, "scan", "Scan under a temporary lease", "/radios/"+kind+"1/"+kind+"/scan", true)
