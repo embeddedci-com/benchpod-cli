@@ -58,3 +58,31 @@ func TestRFLeaseCleanup(t *testing.T) {
 		t.Fatal("leaked lease")
 	}
 }
+
+func TestRFFirmware(t *testing.T) {
+	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var released, verified bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/lease":
+			fmt.Fprint(w, `{"lease_id":"l_dfu"}`)
+		case "/api/v1/radios/ble1/firmware/update":
+			body, _ := io.ReadAll(r.Body)
+			verified = r.Method == "POST" && r.Header.Get("X-Lease-Id") == "l_dfu" && string(body) == `{"sha256":"`+digest+`","verify_only":true}`
+			fmt.Fprint(w, `{"verified":true,"transferred":false}`)
+		case "/api/v1/lease/l_dfu":
+			released = r.Method == "DELETE"
+			fmt.Fprint(w, `{"released":true}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("RF_TOKEN", "test")
+	cmd := newRFCmd(&globalFlags{})
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"firmware", "update", server.URL, "--sha256", digest, "--verify-only"})
+	if err := cmd.Execute(); err != nil || !verified || !released {
+		t.Fatal(err, verified, released)
+	}
+}

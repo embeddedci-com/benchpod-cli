@@ -3068,6 +3068,27 @@ that need to keep scan handles alive after this command returns.
 | Flag | Purpose |
 | --- | --- |
 | `--name` | Match the exact SSID. |
+| `--radio` | Wi-Fi radio ID, wifi1 by default or wifi2 for the second radio. |
+
+### `benchpod rf firmware`
+
+Manage the Nordic USB peer connected to the RF agent. Firmware is pinned
+and staged by the operator on the RF host.
+
+### `benchpod rf firmware status [board]`
+
+Inspect the running version, staged digest and physical reset requirement.
+
+### `benchpod rf firmware update [board]`
+
+Use a fresh lease to verify or install the staged image. Check the digest
+against your trusted release. For installation press the Nordic side RESET
+first. After USB re-enumeration check the running version with `firmware status`.
+
+| Flag | Purpose |
+| --- | --- |
+| `--sha256` | Required expected SHA-256 of the staged application. |
+| `--verify-only` | Validate the image without writing to hardware. |
 
 ### `benchpod vision`
 
