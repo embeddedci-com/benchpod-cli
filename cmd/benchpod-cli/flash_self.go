@@ -326,7 +326,7 @@ func newFlashSelfCmd(g *globalFlags) *cobra.Command {
 	fl.BoolVar(&f.signedOnly, "require-signature", false, "require a release-key signature even on a local DFU file")
 	fl.StringVar(&f.expectedRelease, "expected-release", "", "require a signed DFU image for this exact release (e.g. v4.1.3)")
 	fl.BoolVar(&f.allowUnsigned, "allow-unsigned", false, "flash a downloaded image whose signature is missing or does not check out (local development files are allowed by default)")
-	fl.BoolVar(&f.skipBlobs, "skip-blobs", false, "do not install the gateware and ESP32-C3 images after flashing")
+	fl.BoolVar(&f.skipBlobs, "skip-blobs", false, "skip installing gateware and other board-specific images after flashing")
 	fl.StringVar(&f.blobsDir, "blobs-dir", "", "take the blobs from this directory instead of next to the firmware")
 	fl.BoolVar(&f.network, "network", false, "update over the pod's network API instead of USB DFU: its USB network adapter "+
 		"(firmware 3.9.0+, the default USB connection) or the address in --connection; the pod must be running firmware. "+

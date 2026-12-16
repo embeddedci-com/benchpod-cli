@@ -162,7 +162,7 @@ func blobNamesAt(ctx context.Context, src blobSource) string {
 		}
 	}
 	if len(names) == 0 {
-		return "the gateware and ESP32-C3 images that go with this firmware"
+		return "the images required by this pod and firmware"
 	}
 	return strings.Join(names, ", ")
 }
@@ -310,9 +310,9 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 	var force, noBridgeUpdate, verifyInstalled bool
 	cmd := &cobra.Command{
 		Use:   "install-blobs",
-		Short: "Install the gateware and ESP32-C3 images the pod's firmware goes with",
-		Long: "The pod keeps its iCE40 gateware images and its ESP32-C3 Wi-Fi image in the\n" +
-			"W25Q flash next to the FPGA, not in its firmware. This sends the ones it lacks\n" +
+		Short: "Install gateware and other images required by this pod",
+		Long: "The installer checks which images the pod supports and sends missing gateware\n" +
+			"and other required images from the matching firmware release\n" +
 			"to the pod --connection names: a network address, or a pod name found on the\n" +
 			"LAN, gets them over the network. With usb (or no connection) they go over the\n" +
 			"pod's USB network adapter (firmware 3.9.0+), else its network address.\n" +
