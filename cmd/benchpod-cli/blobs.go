@@ -326,7 +326,8 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 			"as outdated or missing, or refuses to run code from it (xip_seq: a dry-run compile,\n" +
 			"BP0108; xip and xip_prog: the xip self-test, BP0083). If the firmware still refuses it\n" +
 			"afterwards, a warning says the blobs belong to another firmware build.\n\n" +
-			"With --force, after it writes the \"bridge\" slot (the Wi-Fi bridge's firmware), it tells\n" +
+			"Current bridges are pre-flashed. Use wifi-bridge update for standalone bridges.\n" +
+			"On legacy releases, with --force, after it writes the \"bridge\" slot (the Wi-Fi bridge's firmware), it tells\n" +
 			"the pod to push that image to the bridge on its Ethernet port, even an older or EMC test\n" +
 			"image ({\"cmd\":\"wifi_bridge\",\"action\":\"update\"}), and waits up to a minute for the\n" +
 			"bridge to report it. With no bridge connected it says so and succeeds. Without --force\n" +
@@ -387,7 +388,7 @@ func newInstallBlobsCmd(g *globalFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&verifyInstalled, "verify-installed", false, "require a complete current production slot set, matching hashes and successful XIP and compiler probes")
 	cmd.Flags().StringVar(&dir, "dir", "", "take the blobs from this directory (holding blobs-manifest.json)")
 	cmd.Flags().StringVar(&release, "release", "", "take the blobs from this firmware release tag (default: the one the pod runs)")
-	cmd.Flags().StringVar(&only, "only", "", "comma-separated slots to install (gw0, gw1, gw2, esp, xip, xip_prog, xip_seq; bridge on pods with Wi-Fi bridge support)")
+	cmd.Flags().StringVar(&only, "only", "", "comma-separated slots to install (gw0, gw1, gw2, esp, xip, xip_prog, xip_seq; bridge on legacy releases)")
 	cmd.Flags().BoolVar(&force, "force", false, "install even blobs the pod already holds and runs (no checks first)")
 	cmd.Flags().BoolVar(&noBridgeUpdate, "no-bridge-update", false, "with --force: do not tell the pod to push the installed bridge image to its Wi-Fi bridge")
 	return cmd

@@ -143,7 +143,7 @@ func newRootCmd() *cobra.Command {
 		{"setup", "Setup:", []*cobra.Command{
 			newSetupCmd(g), newDiscoverCmd(g), newSetConnectionCmd(g),
 			newSetWifiCmd(g), newShowNetworkCmd(g), newScanWifiCmd(g), newClearWifiCmd(g), newNetResetCmd(g),
-			newUSBBridgeCmd(g), newUSBReattachCmd(g),
+			newUSBBridgeCmd(g), newUSBReattachCmd(g), newBridgeCmd(g),
 		}},
 		{"pod", "The pod:", []*cobra.Command{
 			newStatusCmd(g), newPingCmd(g), newLACmd(g), newIdentityCmd(g),

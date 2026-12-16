@@ -13,6 +13,18 @@ for you: it finds the pod, gets it on the network, sets the board I/O voltage,
 registers it with embeddedci.com and saves the connection, skipping whatever is
 already done.
 
+## Standalone Wi-Fi bridge
+
+Run `benchpod discover` after phone setup. Use the advertised name on a trusted LAN.
+Briefly press PAIR only when prompted. The Mac generates its own private key and pins the
+bridge certificate on first contact. A reboot briefly interrupts downstream devices.
+
+```sh
+benchpod wifi-bridge pair benchpod-bridge-abcdef
+benchpod wifi-bridge status benchpod-bridge-abcdef
+benchpod wifi-bridge update benchpod-bridge-abcdef
+```
+
 ## Breaking changes in 0.10
 
 CLI 0.10 drives BenchPod firmware 4.0 (client API 2). Keep CLI 0.9 for pods you do not update.
@@ -2742,7 +2754,10 @@ slots again and prints a warning when the firmware still refuses one: the blobs 
 another firmware build than the one the pod runs. `flash-self` does the same when it installs
 the blobs.
 
-The `bridge` slot holds the Wi-Fi bridge's firmware (pods with Wi-Fi bridge support; select it
+Current releases pre-flash the Wi-Fi bridge separately and omit it from pod installs.
+Use `benchpod wifi-bridge update` on a standalone bridge.
+
+On older releases the `bridge` slot holds the Wi-Fi bridge's firmware (select it
 with `--only bridge`, add `--force` to rewrite an identical image). With `--force`, after it writes that slot, the CLI
 sends `{"cmd":"wifi_bridge","action":"update"}` so the pod pushes the image to the bridge
 on its Ethernet port (also an older image or an EMC test build, which the pod never installs on
@@ -2847,6 +2862,51 @@ prints the pod's `net-reset` lines.
 | Flag    | Default | Purpose                        |
 |---------|---------|--------------------------------|
 | `--yes` | off     | Skip the confirmation prompt.  |
+
+### `benchpod wifi-bridge`
+
+Manage a phone-configured bridge over mutual TLS. Use the mDNS name shown by
+`benchpod discover` or a private IPv4 address. Use the same identifier for each command.
+Names follow DHCP address changes. A directly paired pod has no bridge management IP.
+
+### `benchpod wifi-bridge pair`
+
+Run with NAME and briefly press PAIR within one minute of the prompt. Only pair on a
+trusted LAN. Protect the private credentials in `~/.config/benchpod-cli/bridges/`.
+Use `--json` for machine-readable status.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | Print JSON. |
+
+### `benchpod wifi-bridge status`
+
+Run with NAME to show firmware, slot, Ethernet and confirmation state. Use `--json` for JSON.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | Print JSON. |
+
+### `benchpod wifi-bridge update`
+
+Run with NAME to fetch the latest signed release directly. Select a release tag with
+`--firmware-version` or supply a local FILE after NAME (a .bin with matching .bin.sig,
+or a combined .bpu). Local images also accept your developer key on development bridges.
+The CLI verifies the signature, skips an identical image and checks the running ELF
+digest after reboot. Use `--json` for JSON. The default timeout is three minutes.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | Print JSON. |
+| `--firmware-version` | latest | Select a firmware release tag. |
+
+### `benchpod wifi-bridge unpair`
+
+Run with NAME to revoke this client and remove its local key. Use `--json` for JSON.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | Print JSON. |
 
 ### `benchpod usb-bridge`
 
