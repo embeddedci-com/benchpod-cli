@@ -13,12 +13,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/libp2p/zeroconf/v2"
-	"github.com/spf13/cobra"
-
 	"github.com/embeddedci-com/benchpod-cli/internal/benchpodconfig"
+	"github.com/embeddedci-com/benchpod-cli/internal/bridge"
 	"github.com/embeddedci-com/benchpod-cli/internal/serialconsole"
 	"github.com/embeddedci-com/benchpod-cli/internal/tcpclient"
+	"github.com/libp2p/zeroconf/v2"
+	"github.com/spf13/cobra"
 )
 
 // mdnsService is the DNS-SD service type the firmware advertises (see
@@ -143,6 +143,7 @@ func runDiscover(g *globalFlags, o discoverOpts) error {
 		serialPods []serialconsole.SerialPod
 		skipped    []string
 		serialErr  error
+		bridges    []bridge.Device
 		netPods    []discoveredPod
 		netErr     error
 	)
@@ -151,7 +152,15 @@ func runDiscover(g *globalFlags, o discoverOpts) error {
 		serialPods, skipped, serialErr = serialconsole.ProbeSerial(g.serialDevice(), o.probeTimeout)
 	}
 	if o.network {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ctx, cancel := context.WithTimeout(context.Background(), o.wait)
+			defer cancel()
+			bridges, _ = bridge.Discover(ctx, multicastIfaces())
+		}()
 		netPods, netErr = discoverPods(o.wait)
+		<-done
 		// Only a pod that answers its API is actually usable, so check each one
 		// rather than trusting the advertisement.
 		for i := range netPods {
@@ -166,11 +175,11 @@ func runDiscover(g *globalFlags, o discoverOpts) error {
 		serialPods: serialPods,
 		skipped:    skipped,
 		serialErr:  serialErr,
-		netPods:    netPods,
-		netErr:     netErr,
+		netPods:    netPods, bridges: bridges,
+		netErr: netErr,
 	})
 
-	if len(serialPods) == 0 && len(netPods) == 0 {
+	if len(serialPods) == 0 && len(netPods) == 0 && (len(bridges) == 0 || o.save) {
 		return errors.New("no BenchPod found (see the suggestions above)")
 	}
 	if o.save {
@@ -440,6 +449,7 @@ type reportInput struct {
 	serialPods []serialconsole.SerialPod
 	skipped    []string
 	serialErr  error
+	bridges    []bridge.Device
 	netPods    []discoveredPod
 	netErr     error
 	// account lists the devices on the account this machine is signed in to (`benchpod login`),
@@ -483,13 +493,16 @@ func printReport(in reportInput) {
 		switch {
 		case in.netErr != nil:
 			fmt.Fprintf(out, "  could not browse the LAN: %v\n", in.netErr)
-		case len(in.netPods) == 0:
+		case len(in.netPods) == 0 && len(in.bridges) == 0:
 			fmt.Fprintf(out, "  nothing advertising %s on this subnet\n", mdnsService)
 		default:
 			w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "  INSTANCE\tADDRESS\tHOSTNAME\tID")
+			fmt.Fprintln(w, "  TYPE\tINSTANCE\tADDRESS\tHOSTNAME\tID")
 			for _, p := range in.netPods {
-				fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", p.instance, tcpclient.ShownAddr(p.addr), p.hostname, shortID(p.id))
+				fmt.Fprintf(w, "  pod\t%s\t%s\t%s\t%s\n", p.instance, tcpclient.ShownAddr(p.addr), p.hostname, shortID(p.id))
+			}
+			for _, d := range in.bridges {
+				fmt.Fprintf(w, "  wifi-bridge\t%s\t%s:443\t%s.local\t-\n", d.Name, d.IP, d.Name)
 			}
 			_ = w.Flush()
 			for _, p := range in.netPods {
@@ -506,6 +519,10 @@ func printReport(in reportInput) {
 // command worth running next — the part of the output a first-time user reads.
 func printVerdict(out *os.File, in reportInput) {
 	total := len(in.serialPods) + countUnmatched(in.netPods)
+	if total == 0 && len(in.bridges) > 0 {
+		fmt.Fprintf(out, "Pair on a trusted LAN with benchpod wifi-bridge pair %s\n", in.bridges[0].Name)
+		return
+	}
 	if total == 0 {
 		fmt.Fprintln(out, "No BenchPod found.")
 		fmt.Fprintln(out)

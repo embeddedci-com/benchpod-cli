@@ -1,0 +1,147 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/embeddedci-com/benchpod-cli/internal/fwsign"
+)
+
+func bundle(t *testing.T, version string, target byte) ([]byte, fwsign.Key) {
+	t.Helper()
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	trusted := fwsign.Key{Name: "test", Public: key.Public().(ed25519.PublicKey)}
+	b := make([]byte, 128+512)
+	img := b[128:]
+	img[0] = 0xe9
+	copy(img[48:], version)
+	copy(img[80:], "benchpod-wifi-bridge")
+	copy(img[176:], bytes.Repeat([]byte{0xab}, 32))
+	copy(b, "BPSG")
+	b[4] = 1
+	b[6] = target
+	binary.LittleEndian.PutUint32(b[8:], uint32(len(img)))
+	hash := sha256.Sum256(img)
+	copy(b[12:], hash[:])
+	binary.LittleEndian.PutUint32(b[44:], 0x107)
+	id := trusted.ID()
+	copy(b[56:], id[:])
+	copy(b[64:], ed25519.Sign(key, append([]byte(fwsign.Context), b[:64]...)))
+	return b, trusted
+}
+
+func TestVerifyBridgeBundle(t *testing.T) {
+	b, k := bundle(t, "0.1.7", fwsign.TargetBridge)
+	keys := []fwsign.Key{k}
+	hash, err := inspect(b, keys)
+	if err != nil || hash != hex.EncodeToString(b[128+176:128+208]) {
+		t.Fatal(hash, err)
+	}
+	wrong, _ := bundle(t, "0.1.7", fwsign.TargetESP)
+	pod, _ := bundle(t, "0.1.5", fwsign.TargetBridge)
+	for _, bad := range [][]byte{nil, b[:128], wrong, pod, append(bytes.Clone(b), 0)} {
+		if _, err = inspect(bad, keys); err == nil {
+			t.Fatal("invalid update accepted")
+		}
+	}
+	if _, err = inspect(b, nil); err == nil {
+		t.Fatal("untrusted signer accepted")
+	}
+	b[len(b)-1] ^= 1
+	if _, err = inspect(b, keys); err == nil {
+		t.Fatal("tampering accepted")
+	}
+}
+
+func TestSkipRunningImage(t *testing.T) {
+	dir := t.TempDir()
+	b, _ := bundle(t, "0.1.7", fwsign.TargetBridge)
+	file := filepath.Join(dir, "update.bpu")
+	if err := os.WriteFile(file, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "signing.key")
+	if err := os.WriteFile(key, bytes.Repeat([]byte("0"), 64), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := fwsign.DevKeyPath
+	t.Cleanup(func() { fwsign.DevKeyPath = old })
+	fwsign.DevKeyPath = func() string { return key }
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/status" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		io.WriteString(w, `{"version":"0.1.7","slot":"ota_0","elf_sha256":"`+hex.EncodeToString(b[128+176:128+208])+`","pending":false}`)
+	}))
+	defer server.Close()
+	c := Client{base: server.URL + "/v1/", http: server.Client()}
+	if _, err := c.Update(context.Background(), file, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProfilePath(t *testing.T) {
+	for _, ip := range []string{"../private", "https://192.168.1.1", "192.168.1.1/path", "8.8.8.8", ""} {
+		if _, err := profilePath(ip); err == nil {
+			t.Fatalf("accepted %q", ip)
+		}
+	}
+}
+
+func TestPhysicalApprovalAndRevocation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	const name = "benchpod-bridge-abcdef"
+	path, err := profilePath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/pair":
+			attempts++
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Error("saved before approval")
+			}
+			if attempts == 1 {
+				io.WriteString(w, "press")
+				return
+			}
+			io.WriteString(w, "paired")
+		case "GET /v1/status":
+			io.WriteString(w, `{"version":"0.1.7","slot":"factory","elf_sha256":"`+hex.EncodeToString(make([]byte, 32))+`"}`)
+		case "POST /v1/unpair":
+			io.WriteString(w, "unpaired")
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	c := Client{profile: []byte("test"), base: server.URL + "/v1/", http: server.Client()}
+	var prompt bytes.Buffer
+	if _, err := c.pair(t.Context(), name, &prompt); err != nil || prompt.Len() == 0 {
+		t.Fatalf("pair: %v, prompt %q", err, prompt.String())
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(saved, c.profile) {
+		t.Fatal("missing credentials", err)
+	}
+	if err := c.Unpair(t.Context(), name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("revoked credentials remain")
+	}
+}

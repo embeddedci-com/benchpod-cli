@@ -1,0 +1,215 @@
+// Package bridge manages standalone BenchPod Wi-Fi bridges over mutual TLS.
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/embeddedci-com/benchpod-cli/internal/fwsign"
+)
+
+type Profile struct{ Name, Server, Client, Key string }
+type Status struct {
+	Version  string `json:"version"`
+	Hash     string `json:"elf_sha256"`
+	Slot     string `json:"slot"`
+	Pending  bool   `json:"pending"`
+	Ethernet bool   `json:"ethernet"`
+}
+type Client struct {
+	profile []byte
+	base    string
+	http    *http.Client
+}
+
+var Host = regexp.MustCompile(`^benchpod-bridge-[a-f0-9]{6}$`)
+
+func profilePath(ip string) (string, error) {
+	a, err := netip.ParseAddr(ip)
+	if !Host.MatchString(ip) && (err != nil || !a.Is4() || !a.IsPrivate()) {
+		return "", fmt.Errorf("expected a bridge name or private IPv4 address, got %q", ip)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "benchpod-cli", "bridges", ip+".json"), nil
+}
+
+func New(ip, name string) (*Client, error) {
+	path, err := profilePath(name)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read credentials (use wifi-bridge pair first): %w", err)
+	}
+	return client(ip, raw)
+}
+func client(ip string, raw []byte) (*Client, error) {
+	var p Profile
+	if json.Unmarshal(raw, &p) != nil || p.Name == "" {
+		return nil, errors.New("invalid bridge profile")
+	}
+	cert, err := tls.X509KeyPair([]byte(p.Client), []byte(p.Key))
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(p.Server)) {
+		return nil, errors.New("invalid bridge certificate")
+	}
+	// Pin the factory certificate and use its stable name even after a DHCP change.
+	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: p.Name, RootCAs: roots, GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cert, nil }},
+		TLSHandshakeTimeout: 8 * time.Second, IdleConnTimeout: 3 * time.Second, MaxConnsPerHost: 1}
+	return &Client{profile: raw, base: "https://" + ip + "/v1/", http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+func (c *Client) save(name string) error {
+	path, err := profilePath(name)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), ".pair-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	_, err = temp.Write(c.profile)
+	closeErr := temp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(temp.Name(), path)
+}
+
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+func (c *Client) request(ctx context.Context, method, path string, body io.Reader) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("bridge %s: %q", resp.Status, b)
+	}
+	return b, nil
+}
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var s Status
+	b, err := c.request(ctx, "GET", "status", nil)
+	if err != nil {
+		return s, err
+	}
+	if json.Unmarshal(b, &s) != nil || len(s.Hash) != 64 || s.Version == "" || s.Slot == "" {
+		return s, errors.New("invalid bridge status")
+	}
+	return s, nil
+}
+
+// A .bpu is the detached signed manifest followed by the exact ESP-IDF binary.
+// The app descriptor starts at offset 32, with the ELF digest at offset 176.
+func inspect(b []byte, keys []fwsign.Key) (string, error) {
+	if len(b) < 128+208 || len(b) > 128+0x2e0000 {
+		return "", errors.New("invalid bridge bundle size")
+	}
+	img := b[128:]
+	result, _, m := fwsign.Verify(b[:128], img, fwsign.TargetBridge, keys)
+	if result != fwsign.ResultOK {
+		return "", fmt.Errorf("bridge signature check: %s", result)
+	}
+	field := func(off int) string { return strings.TrimRight(string(img[off:off+32]), "\x00") }
+	if img[0] != 0xe9 || field(80) != "benchpod-wifi-bridge" || m.Version < 0x107 || field(48) != fwsign.UnpackVersion(m.Version) {
+		return "", errors.New("expected shared bridge firmware 0.1.7 or later")
+	}
+	return hex.EncodeToString(img[176:208]), nil
+}
+
+func (c *Client) Update(ctx context.Context, file string, progress io.Writer) (Status, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return Status{}, err
+	}
+	if strings.HasSuffix(file, ".bin") {
+		sig, err := os.ReadFile(file + ".sig")
+		if err != nil {
+			return Status{}, err
+		}
+		b = append(sig, b...)
+	}
+	return c.Install(ctx, b, fwsign.TrustedKeys(), progress)
+}
+func (c *Client) Install(ctx context.Context, b []byte, keys []fwsign.Key, progress io.Writer) (Status, error) {
+	hash, err := inspect(b, keys)
+	if err != nil {
+		return Status{}, err
+	}
+	old, err := c.Status(ctx)
+	if err != nil {
+		return old, err
+	}
+	if old.Pending {
+		return old, errors.New("previous image is still on trial")
+	}
+	if old.Hash == hash {
+		fmt.Fprintln(progress, "Already running this image")
+		return old, nil
+	}
+	fmt.Fprintf(progress, "Verified signature. Uploading %d bytes to %s (%s)\n", len(b), old.Version, old.Slot)
+	if _, err = c.request(ctx, "POST", "update", bytes.NewReader(b)); err != nil {
+		return old, fmt.Errorf("upload failed; check bridge status before retrying: %w", err)
+	}
+	c.Close()
+	fmt.Fprintln(progress, "Waiting for reboot and image confirmation")
+	var last error
+	for {
+		select {
+		case <-ctx.Done():
+			return old, fmt.Errorf("image confirmation incomplete (%v): %w", last, ctx.Err())
+		case <-time.After(3 * time.Second):
+		}
+		s, err := c.Status(ctx)
+		if err != nil {
+			last = err
+			continue
+		}
+		if s.Hash == hash && !s.Pending && s.Slot != old.Slot {
+			return s, nil
+		}
+		last = fmt.Errorf("running %s (%s), pending=%t", s.Version, s.Slot, s.Pending)
+	}
+}
