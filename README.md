@@ -3019,6 +3019,56 @@ the `benchpod login` session; the policy commands do the same.
 | `--server-url`      | `https://www.embeddedci.com` | embeddedci-server base URL.                                   |
 | `--token-file`      | `~/.config/benchpod-cli/token.json` | Token cache.                                           |
 
+### `benchpod rf`
+
+Connect to a dedicated RF agent. Set `RF_CONNECTION` to its HTTPS origin,
+`RF_TOKEN` to the provisioned token and `RF_CA_FILE` to its trusted certificate.
+An explicit board overrides the environment. The default port is 8444.
+Plain HTTP requires a numeric loopback address. The default pod stays unchanged.
+
+| Flag | Purpose |
+| --- | --- |
+| `--board-token` | Agent bearer token. Prefer RF_TOKEN to avoid shell history. |
+| `--ca-file` | PEM certificate bundle for this agent. |
+| `--json` | Print compact JSON. |
+
+### `benchpod rf discover`
+
+List candidate HTTPS origins from the local _benchpod-rf._tcp service.
+
+### `benchpod rf status [board]`
+
+Read agent status, current lease summary and radio inventory.
+
+### `benchpod rf capabilities [board]`
+
+Show available operations for this backend.
+
+### `benchpod rf ble`
+
+Use the configured Bluetooth LE test peer.
+
+### `benchpod rf ble scan [board]`
+
+Acquire a temporary lease, scan allowed test devices and release the lease.
+
+| Flag | Purpose |
+| --- | --- |
+| `--name` | Match the exact advertised name. |
+
+### `benchpod rf wifi`
+
+Use the dedicated Wi-Fi fixture.
+
+### `benchpod rf wifi scan [board]`
+
+Passively scan under a temporary lease. Use the Python SDK for operations
+that need to keep scan handles alive after this command returns.
+
+| Flag | Purpose |
+| --- | --- |
+| `--name` | Match the exact SSID. |
+
 ### `benchpod vision`
 
 AI Vision boards (BenchPod AI Vision): a camera on the device's screen that reads it and presses
