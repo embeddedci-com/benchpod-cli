@@ -158,7 +158,7 @@ func newRootCmd() *cobra.Command {
 		}},
 		{"ci", "Continuous integration:", []*cobra.Command{newCICmd(g)}},
 		{"cloud", "embeddedci.com:", []*cobra.Command{
-			newLoginCmd(g), newLogoutCmd(g), newRegisterCmd(g), newDeregisterCmd(g), newCloudCmd(g), newVisionCmd(g),
+			newLoginCmd(g), newLogoutCmd(g), newRegisterCmd(g), newDeregisterCmd(g), newCloudCmd(g), newVisionCmd(g), newRFCmd(g),
 		}},
 	}
 	for _, grp := range groups {
