@@ -163,8 +163,8 @@ shells out to **dfu-util**. The Homebrew cask declares it as a dependency, so
 otherwise `brew install dfu-util` (or your distro's package). See
 [Flashing the pod itself](#flashing-the-pod-itself-stm32-usb-dfu) below.
 
-Firmware from 3.5.0 on keeps the iCE40 gateware and the ESP32-C3 Wi-Fi image in the pod's
-W25Q flash rather than in its image. After writing the firmware, `flash-self` waits for the
+Firmware from 3.5.0 on stores iCE40 gateware separately in W25Q flash.
+Only pods with a built-in ESP32-C3 need its Wi-Fi image. After writing the firmware, `flash-self` waits for the
 pod's USB console and installs the ones it lacks from the same release (or from `blobs/`
 next to a local `.bin`); `install-blobs` does that step on its own (on the pod `--connection` names: a network
 address or a pod name found on the LAN goes over the network, and a pod that answers under
@@ -428,7 +428,7 @@ benchpod dfu              # reboot an STM32 pod into its USB DFU bootloader (USB
 benchpod flash-self                  # fetch latest firmware + flash the POD over USB DFU (STM32)
 benchpod flash-self --enter-dfu      # …rebooting a running pod into DFU first
 benchpod flash-self ./fw.bin         # …flashing a specific local build instead
-benchpod install-blobs               # gateware + ESP32-C3 images the pod's firmware goes with
+benchpod install-blobs               # gateware and other images required by this pod
 benchpod install-blobs --connection 192.168.1.5   # …to the pod at that address, over the network
 benchpod install-blobs --dir stm32h563/build/blobs   # …from a local firmware build
 
@@ -768,7 +768,7 @@ firmware** there are two paths, mirroring how the two pod MCUs boot:
   cable this uses the pod's USB network adapter (firmware 3.9.0 and later, no
   Wi-Fi configured); with `--connection <address>` it goes over Ethernet or
   Wi-Fi (an external LAN policy of `locked` or `off` refuses it there).
-  Afterwards the gateware and ESP32-C3 images are installed the same way.
+  Afterwards the gateware and other board-specific images are installed the same way.
 
   ```
   benchpod flash-self --network                          # over the USB cable
@@ -2722,7 +2722,7 @@ embeddedci.com. See [Flashing the pod itself](#flashing-the-pod-itself-stm32-usb
 | `--addr`             | `0x08000000` | Flash base address (STM32 main flash).                        |
 | `--dfu-util`         | (`PATH`)     | Path to the `dfu-util` binary.                                |
 | `--no-leave`         | off          | Stay in DFU after flashing instead of starting the firmware.  |
-| `--skip-blobs`       | off          | Do not install the gateware and ESP32-C3 images afterwards.   |
+| `--skip-blobs`       | off          | Do not install the gateware and other board-specific images afterwards.   |
 | `--blobs-dir`        | (next to the firmware) | Take the blobs from this directory.                 |
 | `--network`          | off          | Update over the pod's network API instead of USB DFU: its USB network adapter (firmware 3.9.0+) or the `--connection` address. Needs running firmware; the DFU-only flags do not apply. |
 | `--dry-run`          | off          | Through embeddedci.com (`--connection embeddedci:<name>`): the pod stages and verifies the image, then drops it; nothing is written. |
@@ -2734,7 +2734,7 @@ download's checksum does not match, or dfu-util fails. A local file's signature 
 
 ### `benchpod install-blobs`
 
-Install the gateware and ESP32-C3 images the pod's firmware goes with (USB: over the
+Install gateware and other images required by this pod (USB: over the
 pod's USB network adapter when it is up, else the pod's network address; firmware 3.9.0
 and later). Firmware before 3.9.0 took blobs over its console, which this CLI no longer
 uses: update such a pod with `benchpod flash-self` (USB DFU). With USB networking off,
@@ -2767,7 +2767,7 @@ stays in the slot); a push still running after 60 seconds is reported, not an er
 `--no-bridge-update` skips this step. Without `--force` nothing is pushed: the pod updates the
 bridge by itself when the slot holds a newer release image.
 
-The ESP32-C3 image (`esp`) goes last. Firmware from the release after 3.10.x keeps no copy of it
+On pods with a built-in ESP32-C3, its image (`esp`) goes last. Firmware from the release after 3.10.x keeps no copy of it
 on the pod and writes it straight into the C3 instead: that takes about 2 minutes with the pod's
 Wi-Fi down, and the CLI waits for it (also over a Wi-Fi link that drops meanwhile). Pods without a
 built-in C3 (digital v3r3 and later) do not list `esp` and never get it.

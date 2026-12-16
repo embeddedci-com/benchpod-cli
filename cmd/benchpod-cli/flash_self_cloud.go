@@ -122,8 +122,8 @@ func runFlashSelfCloud(g *globalFlags, f *flashSelfFlags, changed func(string) b
 		req.Image = image
 		fmt.Fprintf(os.Stderr, "flash-self: uploading %d KB to embeddedci.com\n", (len(image)+1023)/1024)
 		if !f.skipBlobs {
-			fmt.Fprintln(os.Stderr, "flash-self: an uploaded image is the firmware only: the pod keeps its gateware and ESP32-C3 blobs "+
-				"(a release installs both: --firmware-version <tag>)")
+			fmt.Fprintln(os.Stderr, "flash-self: uploading firmware leaves gateware and other board-specific images unchanged. "+
+				"Use --firmware-version <tag> to install the complete release.")
 		}
 	}
 
