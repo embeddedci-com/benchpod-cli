@@ -3390,10 +3390,16 @@ benchpod log-level debug
 
 ### `benchpod reboot`
 
-Restart the pod. A soft reboot (the default) restarts its processor: the DAC and control
-loop stop, the DUT supplies switch off, and the pod keeps its settings. A hard reboot
-(`--hard`) would power-cycle the pod, but no pod has that circuit yet, so the pod refuses
-with `BP0093`; unplug its power instead. The command waits until the pod answers again and
+A soft reboot (the default) restarts the processor. The DAC and control loop stop,
+the DUT supplies switch off during reset, and the pod keeps its settings. On digital v4,
+the 3.3 V and 1.8 V DUT outputs turn on again at boot.
+
+A hard reboot (`--hard`) cycles the pod’s own power on supported hardware, including
+digital v4 with firmware advertising `power_cycle` in the `hw` list from `status`.
+Pods without this capability refuse with `BP0093`. Use a soft reboot or manually
+cycle power on those pods.
+
+The command waits until the pod answers again and
 prints one line. A reply or a dropped connection right after sending counts as success.
 Works over Ethernet, Wi-Fi, `usb`, `usb:<name>` and `embeddedci:<name>`. Needs a firmware
 with the `reboot` command.
@@ -3401,7 +3407,7 @@ with the `reboot` command.
 | Flag        | Default | Purpose                                                      |
 |-------------|---------|--------------------------------------------------------------|
 | `--soft`    | (on)    | Restart the processor. Cannot be combined with `--hard`.     |
-| `--hard`    |         | Power-cycle the pod. Refused with `BP0093` on every pod today. |
+| `--hard`    |         | Power-cycle a pod that advertises `power_cycle`. |
 | `--no-wait` |         | Return as soon as the pod has taken the reboot.              |
 
 ```bash
