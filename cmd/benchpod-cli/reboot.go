@@ -18,7 +18,7 @@ import (
 // reboot restarts the pod: {"cmd":"reboot","mode":"soft"|"hard"}. The pod answers {"reboot":"soft"}
 // and restarts about 400 ms later, so the connection drops right after the command. Either the
 // reply or that drop is success. A hard reboot (power-cycle) is refused with BP0093 on a pod that
-// cannot do it, which is every pod today; the catalog's fix.cli words the refusal.
+// cannot do it; the catalog's fix.cli words the refusal.
 
 // Seams for tests: how long to wait before asking whether the pod is back (the old firmware
 // must not answer for the new one), how long it gets to come back, and how often it is asked.
@@ -36,8 +36,9 @@ func newRebootCmd(g *globalFlags) *cobra.Command {
 		Long: "Restart the pod and, by default, wait until it answers again.\n\n" +
 			"A soft reboot (the default) restarts the pod's processor. It stops the DAC and control\n" +
 			"loop and switches the DUT supplies off first, and the pod keeps its settings.\n" +
-			"A hard reboot (--hard) switches the pod's own power off and on. No pod can do that yet:\n" +
-			"the pod refuses with BP0093, and you unplug its power instead.\n\n" +
+			"A hard reboot (--hard) cycles the pod's power. Digital v4 supports it when status\n" +
+			"lists power_cycle in hw. Unsupported pods refuse with BP0093. On digital v4 the\n" +
+			"3.3 V and 1.8 V DUT outputs turn on again at boot after either reboot.\n\n" +
 			"Works over Ethernet, Wi-Fi, --connection usb, usb:<name> and embeddedci:<name>. Waiting\n" +
 			"looks the pod up again, so a USB pod is found after its adapter comes back. With\n" +
 			"--no-wait the command returns as soon as the pod has taken the reboot.",
