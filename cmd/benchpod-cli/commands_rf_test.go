@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,5 +85,51 @@ func TestRFFirmware(t *testing.T) {
 	cmd.SetArgs([]string{"firmware", "update", server.URL, "--sha256", digest, "--verify-only"})
 	if err := cmd.Execute(); err != nil || !verified || !released {
 		t.Fatal(err, verified, released)
+	}
+}
+
+func TestRFCloudAttach(t *testing.T) {
+	t.Setenv("BENCHPOD_API_KEY", "rf-key")
+	t.Setenv("RF_TOKEN", "never-forward")
+	var lease string
+	var stopped, released bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "ApiKey rf-key" || r.Header.Get("X-Lease-Id") != "" {
+			t.Error("credential boundary")
+		}
+		if lease != "" && r.Header.Get("X-Benchpod-Lease") != lease {
+			t.Error("missing cloud lease")
+		}
+		switch r.URL.Path {
+		case "/api/rf/devices":
+			fmt.Fprint(w, `{"devices":[{"id":"abc","connection":"embeddedci:lab"}]}`)
+		case "/api/rf/devices/abc/lease":
+			var body struct {
+				ID string `json:"lease_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lease = body.ID
+			fmt.Fprintf(w, `{"lease_id":%q}`, lease)
+		case "/api/rf/devices/abc/api/v1/radios/sdr1/nbiot/cells":
+			fmt.Fprint(w, `{"session":"cell_1"}`)
+		case "/api/rf/devices/abc/api/v1/events":
+			fmt.Fprint(w, `{"events":[]}`)
+		case "/api/rf/devices/abc/api/v1/radios/sdr1/nbiot/cells/cell_1":
+			stopped = r.Method == "DELETE"
+			fmt.Fprint(w, "{}")
+		case "/api/rf/devices/abc/lease/release":
+			released = stopped && r.Method == "POST"
+			fmt.Fprint(w, "{}")
+		default:
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	cmd := newRFCmd(&globalFlags{})
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"nbiot", "attach", "embeddedci:lab", "--server-url", srv.URL})
+	if err := cmd.Execute(); err != nil || !released || lease == "" {
+		t.Fatal(err, released)
 	}
 }

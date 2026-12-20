@@ -3031,6 +3031,39 @@ Plain HTTP requires a numeric loopback address. The default pod stays unchanged.
 | `--board-token` | Agent bearer token. Prefer RF_TOKEN to avoid shell history. |
 | `--ca-file` | PEM certificate bundle for this agent. |
 | `--json` | Print compact JSON. |
+| `--server-url` | EmbeddedCI base URL for cloud connections (default `https://www.embeddedci.com`). |
+| `--token-file` | Path to the CLI login cache. |
+
+For a registered agent, set `RF_CONNECTION=embeddedci:radio-lab` or pass
+`embeddedci:radio-lab` as the board. Use `benchpod login` or a
+`BENCHPOD_API_KEY` with `rf:control`. The LAN credentials stay local.
+Firmware inspection and updates require a LAN connection.
+
+### `benchpod rf register <name> <public-key>`
+
+Register the public key printed by `benchpod-rf-agent -cloud-init -cloud-key PATH`.
+Use the returned ID with the agent's `-cloud-device` flag. Keep the key file on the agent.
+
+### `benchpod rf list`
+
+List registered agents, their online status and SDK connection strings.
+
+### `benchpod rf deregister <name or id>`
+
+Disconnect an agent and disable its cloud login. Find the name or ID with `benchpod rf list`.
+
+### `benchpod rf nbiot`
+
+Run simulated cellular tests on an agent with IQ support.
+
+### `benchpod rf nbiot attach [board]`
+
+Run a simulated attach under a temporary lease, print the device state and event
+timeline, then stop the cell. Try `benchpod rf nbiot attach embeddedci:radio-lab --profile lab-bad-sim`.
+
+| Flag | Purpose |
+| --- | --- |
+| `--profile` | Choose `lab-echo` (valid SIM, default), `lab-bad-sim` (authentication failure) or `lab-reject` (unknown subscriber). |
 
 ### `benchpod rf discover`
 

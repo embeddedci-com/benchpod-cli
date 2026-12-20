@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -66,7 +67,17 @@ func TestSIFlagsAndFirmware4Names(t *testing.T) {
 		if code := run(append(args, "--connection", addr)); code != exitOK {
 			t.Fatalf("%v: exit %d", args, code)
 		}
-		return <-got
+		// The optional transport request ID is independent of SI conversion.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(<-got), &fields); err != nil {
+			t.Fatal(err)
+		}
+		delete(fields, "req_id")
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
 	}
 	if req := request("generate", "--waveform", "sine", "--freq", "2kHz", "--duration", "2s", "--sample-rate", "10MHz",
 		"--path", "3v3", "--amplitude-v", "1", "--offset-v", "1.65"); req != `{"amplitude_v":1,"cmd":"generate","duration_ms":2000,`+
