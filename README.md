@@ -3048,9 +3048,9 @@ Use the returned ID with the agent's `-cloud-device` flag. Keep the key file on 
 
 List registered agents, their online status and SDK connection strings.
 
-### `benchpod rf deregister <device-id>`
+### `benchpod rf deregister <name or id>`
 
-Disconnect an agent and disable its cloud login. Get the ID with `benchpod rf list`.
+Disconnect an agent and disable its cloud login. Find the name or ID with `benchpod rf list`.
 
 ### `benchpod rf nbiot`
 
@@ -3063,7 +3063,7 @@ timeline, then stop the cell. Try `benchpod rf nbiot attach embeddedci:radio-lab
 
 | Flag | Purpose |
 | --- | --- |
-| `--profile` | Choose `lab-echo` (default), `lab-bad-sim` or `lab-reject`. |
+| `--profile` | Choose `lab-echo` (valid SIM, default), `lab-bad-sim` (authentication failure) or `lab-reject` (unknown subscriber). |
 
 ### `benchpod rf discover`
 

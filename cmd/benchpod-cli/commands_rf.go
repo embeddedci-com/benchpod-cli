@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/serverapi"
@@ -98,7 +99,7 @@ func (c *rfClient) call(ctx context.Context, method, path string, body map[strin
 }
 
 func newRFCmd(g *globalFlags) *cobra.Command {
-	cmd := &cobra.Command{Use: "rf", Short: "Inspect and exercise a dedicated EmbeddedCI RF agent"}
+	cmd := &cobra.Command{Use: "rf", Short: "Connect to BenchPod RF and run radio tests"}
 	var token, ca string
 	var compact bool
 	cmd.PersistentFlags().StringVar(&token, "board-token", "", "agent token (prefer RF_TOKEN)")
@@ -120,7 +121,7 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 	}{
 		{"list", "List RF agents in the active organization", 0},
 		{"register <name> <public-key>", "Register the public key printed by benchpod-rf-agent -cloud-init", 2},
-		{"deregister <device-id>", "Disconnect and deregister an RF agent", 1},
+		{"deregister <name or id>", "Disconnect and deregister an RF agent", 1},
 	} {
 		cmd.AddCommand(&cobra.Command{Use: spec.use, Short: spec.desc, Args: cobra.ExactArgs(spec.argc), RunE: func(c *cobra.Command, args []string) error {
 			api, cred, err := flags.credential(c.Context())
@@ -130,11 +131,55 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 			var result any
 			switch c.Name() {
 			case "list":
-				result, err = api.ListRFDevices(c.Context(), cred)
+				agents, err := api.ListRFDevices(c.Context(), cred)
+				if err != nil {
+					return err
+				}
+				if compact {
+					return emit(c, agents)
+				}
+				if len(agents) == 0 {
+					fmt.Fprintln(c.OutOrStdout(), "No RF agents. Use benchpod rf register <name> <public-key> to add one.")
+					return nil
+				}
+				table := tabwriter.NewWriter(c.OutOrStdout(), 0, 4, 2, ' ', 0)
+				fmt.Fprintln(table, "NAME\tSTATUS\tCONNECTION\tDEVICE ID")
+				for _, a := range agents {
+					status := "offline"
+					if a.Online {
+						status = "online"
+					}
+					fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", a.Name, status, a.Connection, a.ID)
+				}
+				return table.Flush()
 			case "register":
-				result, err = api.RegisterRFDevice(c.Context(), cred, args[0], args[1])
+				agent, err := api.RegisterRFDevice(c.Context(), cred, args[0], args[1])
+				if err != nil {
+					return err
+				}
+				if compact {
+					return emit(c, agent)
+				}
+				fmt.Fprintf(c.OutOrStdout(), "Registered %s. Start the agent with -cloud-key PATH -cloud-device %s\nCheck the connection with benchpod rf status %s\n", agent.Name, agent.ID, agent.Connection)
+				return nil
 			case "deregister":
-				result, err = api.DeregisterRFDevice(c.Context(), cred, args[0])
+				agents, listErr := api.ListRFDevices(c.Context(), cred)
+				if listErr != nil {
+					return listErr
+				}
+				var id string
+				for _, a := range agents {
+					if a.ID == args[0] || a.Name == args[0] {
+						if id != "" {
+							return errors.New("ambiguous device reference")
+						}
+						id = a.ID
+					}
+				}
+				if id == "" {
+					return errors.New("RF agent not found in this organization")
+				}
+				result, err = api.DeregisterRFDevice(c.Context(), cred, id)
 			}
 			if err != nil {
 				return err
@@ -179,7 +224,7 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 		var filter, digest, wifiID, profile string
 		iq := strings.HasSuffix(path, "/nbiot/cells")
 		if iq {
-			sub.Flags().StringVar(&profile, "profile", "lab-echo", "lab-echo, lab-reject or lab-bad-sim")
+			sub.Flags().StringVar(&profile, "profile", "lab-echo", "lab-echo (valid SIM), lab-reject (unknown subscriber) or lab-bad-sim (authentication failure)")
 		}
 		var verifyOnly bool
 		update := path == "/radios/ble1/firmware/update"
@@ -334,7 +379,7 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 	add(cmd, "status", "Show agent status and radio inventory", "/status", false)
 	add(cmd, "capabilities", "Show callable RF operations", "/capabilities", false)
 	nb := &cobra.Command{Use: "nbiot", Short: "Run simulated NB-IoT tests"}
-	add(nb, "attach", "Run an IQ attach and show the event timeline", "/radios/sdr1/nbiot/cells", true)
+	add(nb, "attach", "Simulate an NB-IoT attach with IQ samples and show the event timeline", "/radios/sdr1/nbiot/cells", true)
 	cmd.AddCommand(nb)
 	firmware := &cobra.Command{Use: "firmware", Short: "Inspect or update the dedicated Nordic RF peer"}
 	add(firmware, "status", "Show the running firmware and the operator-staged image", "/radios/ble1/firmware", false)
