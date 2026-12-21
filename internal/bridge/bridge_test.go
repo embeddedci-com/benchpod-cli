@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -143,5 +144,40 @@ func TestPhysicalApprovalAndRevocation(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("revoked credentials remain")
+	}
+}
+
+func TestForgetLocalProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	const name = "benchpod-bridge-abcdef"
+	if err := Forget(name); err == nil {
+		t.Fatal("forgot a missing profile silently")
+	}
+	path, err := profilePath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = Forget(name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("profile still there")
+	}
+	if Forget("../etc/passwd") == nil {
+		t.Fatal("accepted a path")
+	}
+}
+
+func TestPinMismatchHint(t *testing.T) {
+	if !isPinMismatch(&tls.CertificateVerificationError{}) || isPinMismatch(io.EOF) {
+		t.Fatal("classification")
 	}
 }

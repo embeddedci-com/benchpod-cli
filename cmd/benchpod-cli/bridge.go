@@ -50,14 +50,25 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 	}{
 		{"pair NAME", "Pair this computer using the bridge PAIR button", 70 * time.Second},
 		{"status NAME", "Read authenticated firmware and Ethernet status", 15 * time.Second},
-		{"unpair NAME", "Revoke and remove this computer's credentials", 15 * time.Second},
+		{"unpair NAME", "Revoke and remove this computer's credentials (--local-only: only forget them)", 15 * time.Second},
 		{"update NAME [FILE]", "Install the signed release or a local signed image over Wi-Fi", 3 * time.Minute},
 	} {
-		var asJSON bool
+		var asJSON, localOnly bool
 		var tag string
 		cmd := &cobra.Command{Use: op.use, Short: op.short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), g.effectiveTimeout(op.timeout))
 			defer cancel()
+			if cmd.Name() == "unpair" && localOnly {
+				name := strings.TrimSuffix(args[0], ".local")
+				if err := bridge.Forget(name); err != nil {
+					return err
+				}
+				if asJSON {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]bool{"unpaired": false, "forgotten": true})
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "Forgot the local credentials for", name, "(the bridge was not contacted)")
+				return nil
+			}
 			ip, name, err := resolveBridge(ctx, args[0])
 			if err != nil {
 				return err
@@ -118,6 +129,9 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 		if cmd.Name() == "update" {
 			cmd.Args = cobra.RangeArgs(1, 2)
 			cmd.Flags().StringVar(&tag, "firmware-version", "", "Firmware release tag (default latest)")
+		}
+		if cmd.Name() == "unpair" {
+			cmd.Flags().BoolVar(&localOnly, "local-only", false, "Forget the local credentials without contacting the bridge (after a factory reset)")
 		}
 		cmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON")
 		root.AddCommand(cmd)

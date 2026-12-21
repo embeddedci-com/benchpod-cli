@@ -79,7 +79,22 @@ func Pair(ctx context.Context, ip, name string, progress io.Writer) (Status, err
 		return Status{}, err
 	}
 	defer c.Close()
-	return c.pair(ctx, name, progress)
+	st, err := c.pair(ctx, name, progress)
+	if err != nil && isPinMismatch(err) {
+		return Status{}, fmt.Errorf("%w\nThe stored credentials for %s no longer match this bridge (factory reset?). "+
+			"Run benchpod wifi-bridge unpair --local-only %s, then pair again", err, name, name)
+	}
+	return st, err
+}
+
+// isPinMismatch reports TLS failures that a stale local profile causes: the
+// bridge's certificate differs from the pinned one, or it rejects our client
+// certificate.
+func isPinMismatch(err error) bool {
+	var verify *tls.CertificateVerificationError
+	var unknown x509.UnknownAuthorityError
+	var alert tls.AlertError
+	return errors.As(err, &verify) || errors.As(err, &unknown) || errors.As(err, &alert) || strings.Contains(err.Error(), "tls:")
 }
 
 func (c *Client) pair(ctx context.Context, name string, progress io.Writer) (Status, error) {
@@ -124,4 +139,17 @@ func (c *Client) Unpair(ctx context.Context, name string) error {
 		return errors.New("unpair was not confirmed")
 	}
 	return os.Remove(path)
+}
+
+// Forget removes the local profile without contacting the bridge, for a bridge
+// that was factory reset or is gone and can no longer confirm an unpair.
+func Forget(name string) error {
+	path, err := profilePath(name)
+	if err != nil {
+		return err
+	}
+	if err = os.Remove(path); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no local profile for %s", name)
+	}
+	return err
 }
