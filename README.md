@@ -3249,7 +3249,7 @@ The same as `show`, for redirecting into a file a repository keeps: `benchpod wi
 Store a `.json` profile on the pod. A version 1 file (or one without a `version`) is upgraded first:
 what it leaves out takes the old default pins' values (UART RX LA5 and TX LA4, I2C SDA LA1 and SCL LA2,
 SWD LA11/LA12, 3.3 V, internal 5 V; not the wiring of any particular bench). Saving
-never changes which profile is the default; the pod's first profile becomes its default.
+a new profile leaves it inactive on profile-aware firmware. Earlier firmware activates the first save.
 
 | Flag      | Default                 | Purpose |
 |-----------|-------------------------|---------|
