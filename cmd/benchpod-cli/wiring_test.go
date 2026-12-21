@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -51,5 +52,19 @@ func TestUpgradeProfileFillsTheReferenceBench(t *testing.T) {
 	}
 	if _, _, err := upgradeProfile(map[string]any{"version": float64(3)}); err == nil {
 		t.Error("version 3 accepted")
+	}
+}
+
+func TestProfileJ1Booleans(t *testing.T) {
+	path := t.TempDir() + "/pins.json"
+	for _, key := range []string{"j1_3v3", "j1_1v8", "can_enabled"} {
+		for _, value := range []string{"true", "false", "1", "null"} {
+			if err := os.WriteFile(path, []byte(`{"`+key+`":`+value+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readProfileFile(path); (err == nil) != (value == "true" || value == "false") {
+				t.Fatal(key, value, err)
+			}
+		}
 	}
 }
