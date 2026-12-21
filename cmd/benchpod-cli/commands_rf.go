@@ -47,17 +47,34 @@ func rfOrigin(board string) (string, error) {
 	return u.Scheme + "://" + u.Host + "/api/v1", nil
 }
 
+// newRFLeaseID makes the lease id the cloud path sends; the CLI knows it
+// before acquiring, so it can always release it.
+func newRFLeaseID() (string, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return "", err
+	}
+	return "l_" + hex.EncodeToString(id), nil
+}
+
+func validRFLeaseID(id string) bool {
+	return strings.HasPrefix(id, "l_") && !strings.ContainsAny(id, "/?#")
+}
+
 func (c *rfClient) call(ctx context.Context, method, path string, body map[string]any) (map[string]any, error) {
 	if c.api != nil {
 		target := "/api/v1" + path
 		switch {
 		case path == "/lease":
-			id := make([]byte, 16)
-			if _, err := rand.Read(id); err != nil {
-				return nil, err
+			if c.lease == "" {
+				id, err := newRFLeaseID()
+				if err != nil {
+					return nil, err
+				}
+				c.lease = id
 			}
 			target = "/lease"
-			body = map[string]any{"lease_id": "l_" + hex.EncodeToString(id), "ttl_seconds": body["ttl_s"]}
+			body = map[string]any{"lease_id": c.lease, "ttl_seconds": body["ttl_s"]}
 		case strings.HasPrefix(path, "/lease/"):
 			target = "/lease/release"
 			method = "POST"
@@ -328,12 +345,25 @@ func newRFCmd(g *globalFlags) *cobra.Command {
 					ttl = 120
 					client.client.Timeout = g.effectiveTimeout(95 * time.Second)
 				}
+				cloud := client.api != nil
+				if cloud {
+					// The CLI picks the id on the cloud path: it is known (and valid)
+					// before the acquire, so the release below always matches it.
+					id, idErr := newRFLeaseID()
+					if idErr != nil {
+						return idErr
+					}
+					client.lease = id
+				}
 				lease, acquireErr := client.call(c.Context(), "POST", "/lease", map[string]any{"who": "benchpod-cli", "ttl_s": ttl})
 				if acquireErr != nil {
 					return acquireErr
 				}
-				client.lease, _ = lease["lease_id"].(string)
-				if !strings.HasPrefix(client.lease, "l_") || strings.ContainsAny(client.lease, "/?#") {
+				if !cloud {
+					client.lease, _ = lease["lease_id"].(string)
+				}
+				if !validRFLeaseID(client.lease) {
+					// An unsafe id cannot go into a release URL; the agent's TTL ends the lease.
 					return errors.New("invalid RF lease response")
 				}
 				defer func() {

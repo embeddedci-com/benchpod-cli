@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/fwsign"
 )
@@ -143,5 +145,64 @@ func TestPhysicalApprovalAndRevocation(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("revoked credentials remain")
+	}
+}
+
+func TestForgetLocalProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	const name = "benchpod-bridge-abcdef"
+	if err := Forget(name); err == nil {
+		t.Fatal("forgot a missing profile silently")
+	}
+	path, err := profilePath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = Forget(name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("profile still there")
+	}
+	if Forget("../etc/passwd") == nil {
+		t.Fatal("accepted a path")
+	}
+}
+
+func TestPinMismatchHint(t *testing.T) {
+	if !isPinMismatch(&tls.CertificateVerificationError{}) || isPinMismatch(io.EOF) {
+		t.Fatal("classification")
+	}
+}
+
+func TestGroupsMergeAddressesOfOneBridge(t *testing.T) {
+	g := Groups([]Device{
+		{"benchpod-bridge-aaaaaa", "192.168.1.10"},
+		{"benchpod-bridge-bbbbbb", "192.168.1.11"},
+		{"benchpod-bridge-aaaaaa", "10.0.0.5"},
+		{"benchpod-bridge-aaaaaa", "10.0.0.5"},
+	})
+	if len(g) != 2 || g[0].Name != "benchpod-bridge-aaaaaa" || len(g[0].IPs) != 2 || g[0].IPs[1] != "10.0.0.5" || len(g[1].IPs) != 1 {
+		t.Fatalf("%+v", g)
+	}
+}
+
+func TestProbeSkipsDeadAddress(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Nothing listens on 443 of the loopback test address in the sandbox: Probe must fail, not hang.
+	if err := Probe(ctx, "127.0.0.1", "benchpod-bridge-abcdef"); err == nil {
+		t.Skip("something listens on 127.0.0.1:443")
 	}
 }

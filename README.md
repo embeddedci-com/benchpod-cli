@@ -2902,10 +2902,14 @@ digest after reboot. Use `--json` for JSON. The default timeout is three minutes
 ### `benchpod wifi-bridge unpair`
 
 Run with NAME to revoke this client and remove its local key. Use `--json` for JSON.
+After a factory reset the bridge no longer knows this computer, so it cannot confirm an
+unpair and `pair` fails against the old pinned certificate: run with `--local-only` to
+forget the local credentials without contacting the bridge, then `pair` again.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--json` | off | Print JSON. |
+| `--local-only` | off | Remove the local credentials only; do not contact the bridge. |
 
 ### `benchpod usb-bridge`
 

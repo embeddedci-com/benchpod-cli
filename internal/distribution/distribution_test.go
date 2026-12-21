@@ -72,6 +72,29 @@ func TestMirrorAndTamper(t *testing.T) {
 		t.Fatal("partial activation")
 	}
 }
+func TestMirrorKeepsRelease(t *testing.T) {
+	m, _, _ := fixture(t)
+	b, e := m.Candidate()
+	must(t, e)
+	mirror := filepath.Join(t.TempDir(), "offline")
+	must(t, b.Mirror(mirror))
+	pub, e := PublicKey(m.Key)
+	must(t, e)
+	pinned, e := Fetch(mirror, "stable", "1.0.0", pub)
+	must(t, e)
+	if pinned.Release != "1.0.0" {
+		t.Fatal("wrong release")
+	}
+	// Mirroring a pinned bundle must not create a "latest" entry.
+	second := filepath.Join(t.TempDir(), "offline2")
+	must(t, pinned.Mirror(second))
+	if _, e := Fetch(second, "stable", "1.0.0", pub); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Fetch(second, "stable", "", pub); e == nil {
+		t.Fatal("pinned mirror served as latest")
+	}
+}
 func TestInvalidFeed(t *testing.T) {
 	m, b, k := fixture(t)
 	if e := m.Rollback(); e == nil {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -78,6 +79,25 @@ func client(ip string, raw []byte) (*Client, error) {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: p.Name, RootCAs: roots, GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cert, nil }},
 		TLSHandshakeTimeout: 8 * time.Second, IdleConnTimeout: 3 * time.Second, MaxConnsPerHost: 1}
 	return &Client{profile: raw, base: "https://" + ip + "/v1/", http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// Probe reports whether the bridge answers at ip. With a stored profile it
+// completes the pinned TLS handshake (so an address that belongs to another
+// device fails); without one it only needs the TLS port to accept a handshake.
+func Probe(ctx context.Context, ip, name string) error {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}
+	if c, err := New(ip, name); err == nil {
+		defer c.Close()
+		cfg = c.http.Transport.(*http.Transport).TLSClientConfig.Clone()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	d := tls.Dialer{Config: cfg}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, "443"))
+	if err != nil {
+		return err
+	}
+	return conn.Close()
 }
 
 func (c *Client) save(name string) error {

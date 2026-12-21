@@ -297,7 +297,7 @@ func installNative(c *cobra.Command, client, home, sha string, dry bool) error {
 	}
 	if dry {
 		for _, args := range commands {
-			c.Printf("%q\\n", args)
+			c.Printf("%q\n", args)
 		}
 		return nil
 	}
