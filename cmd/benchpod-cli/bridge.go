@@ -27,19 +27,27 @@ func resolveBridge(ctx context.Context, target string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	ip := ""
-	for _, d := range devices {
-		if d.Name == name {
-			if ip != "" {
-				return "", "", fmt.Errorf("multiple bridges named %s", name)
-			}
-			ip = d.IP
+	// One bridge can advertise several addresses: treat them as one device and
+	// use the first that answers (with the pinned certificate when paired).
+	var ips []string
+	for _, g := range bridge.Groups(devices) {
+		if g.Name == name {
+			ips = g.IPs
 		}
 	}
-	if ip == "" {
+	if len(ips) == 0 {
 		return "", "", fmt.Errorf("bridge %s not found on this LAN", name)
 	}
-	return ip, name, nil
+	var last error
+	for _, ip := range ips {
+		if last = bridge.Probe(ctx, ip, name); last == nil {
+			return ip, name, nil
+		}
+	}
+	if len(ips) == 1 {
+		return ips[0], name, nil // let the real request report the error
+	}
+	return "", "", fmt.Errorf("bridge %s did not answer on %s: %w", name, strings.Join(ips, ", "), last)
 }
 
 func newBridgeCmd(g *globalFlags) *cobra.Command {

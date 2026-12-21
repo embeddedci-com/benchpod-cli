@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/embeddedci-com/benchpod-cli/internal/fwsign"
 )
@@ -179,5 +180,29 @@ func TestForgetLocalProfile(t *testing.T) {
 func TestPinMismatchHint(t *testing.T) {
 	if !isPinMismatch(&tls.CertificateVerificationError{}) || isPinMismatch(io.EOF) {
 		t.Fatal("classification")
+	}
+}
+
+func TestGroupsMergeAddressesOfOneBridge(t *testing.T) {
+	g := Groups([]Device{
+		{"benchpod-bridge-aaaaaa", "192.168.1.10"},
+		{"benchpod-bridge-bbbbbb", "192.168.1.11"},
+		{"benchpod-bridge-aaaaaa", "10.0.0.5"},
+		{"benchpod-bridge-aaaaaa", "10.0.0.5"},
+	})
+	if len(g) != 2 || g[0].Name != "benchpod-bridge-aaaaaa" || len(g[0].IPs) != 2 || g[0].IPs[1] != "10.0.0.5" || len(g[1].IPs) != 1 {
+		t.Fatalf("%+v", g)
+	}
+}
+
+func TestProbeSkipsDeadAddress(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Nothing listens on 443 of the loopback test address in the sandbox: Probe must fail, not hang.
+	if err := Probe(ctx, "127.0.0.1", "benchpod-bridge-abcdef"); err == nil {
+		t.Skip("something listens on 127.0.0.1:443")
 	}
 }
