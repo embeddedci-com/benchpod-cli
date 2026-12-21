@@ -1476,7 +1476,7 @@ BenchPod at 192.168.1.220:8080
 
 The `Supplies` line lists every target power supply: `5 V`, `external` and, on a BenchPod v4
 (firmware with feature `supply_3v3_1v8`), `3.3 V` (J1 pin 17) and `1.8 V` (J1 pin 18), for
-example `5 V on, external off, 3.3 V on, 1.8 V on`. The 3.3 V and 1.8 V supplies come on at boot;
+example `5 V on, external off, 3.3 V on, 1.8 V on`. Earlier firmware enables both at boot. With profile-aware firmware both start off unless enabled in the active profile.
 scripts and the MCP server switch them (`power_on` with `supply`).
 
 The `MAC` line (firmware after 3.10.7) has the Ethernet MAC and, on a pod with Wi-Fi, the MAC it
@@ -3258,8 +3258,16 @@ never changes which profile is the default; the pod's first profile becomes its 
 
 ### `benchpod wiring default [NAME]`
 
-Show the pod's default profile, or make `NAME` the default: the profile every tool uses when it names
-none. No flags.
+Show the active profile or apply `NAME` now and on every reboot. With profile-aware firmware,
+saving a new profile leaves it inactive. Editing active settings applies them on save.
+For example, save `{"version":2,"la_mv":3300,"j1_3v3":true,"j1_1v8":false,"can_enabled":false}`
+to enable J1.17 and 3.3 V REF on activation. Never connect a DUT rail to J1.21.
+Main target power remains explicit. CAN start wakes the transceiver.
+
+### `benchpod wiring deactivate`
+
+Clear the boot selection without deleting profiles. Main power stays unchanged.
+v4 can switch off J1.17 and J1.18. REF off, CAN standby and physical signal isolation require v4.1.
 
 ### `benchpod wiring delete NAME`
 

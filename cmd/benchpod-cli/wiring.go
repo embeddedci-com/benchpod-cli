@@ -3,7 +3,7 @@ package main
 // benchpod wiring: the wiring profiles stored on the pod (firmware wiring_list / wiring_get /
 // wiring_put / wiring_delete / wiring_default), and benchpod explain for the error codes.
 //
-// A pod with current firmware keeps up to 16 named wiring profiles, one of them its default. The
+// A pod with current firmware keeps up to 16 named wiring profiles, optionally one active. The
 // same profiles are seen over the LAN, the USB network and embeddedci.com. A profile is schema
 // version 2: what it does not set is undefined (that pin is not wired).
 
@@ -162,6 +162,13 @@ func readProfileFile(path string) (map[string]any, error) {
 	if err := json.Unmarshal(b, &p); err != nil || p == nil {
 		return nil, fmt.Errorf("%s is not a JSON object (a .json wiring profile): %v", path, err)
 	}
+	for _, key := range []string{"j1_3v3", "j1_1v8", "can_enabled"} {
+		if v, present := p[key]; present {
+			if _, ok := v.(bool); !ok {
+				return nil, fmt.Errorf("%s must be true or false", key)
+			}
+		}
+	}
 	return p, nil
 }
 
@@ -208,7 +215,9 @@ func newWiringCmd(g *globalFlags) *cobra.Command {
 		Short: "Store a .json profile on the pod (--name, default: the pod's default profile)",
 		Long: "Store a wiring profile on the pod. A version 1 file (or one without a version) is upgraded\n" +
 			"first: what it leaves out takes the old default pins' values. A new name refuses to replace a\n" +
-			"profile that exists unless --force. Saving never changes which profile is the default.",
+			"profile that exists unless --force. Saving an active profile applies its changes immediately.\n" +
+			"On supported firmware j1_3v3 (17), j1_1v8 (18) and can_enabled are booleans, off by default.\n" +
+			"la_mv drives VREF OUT (21). Never connect a DUT rail. Main power stays explicit.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWiringSave(g, args[0], saveName, force, cmd.OutOrStdout(), cmd.ErrOrStderr())
@@ -217,7 +226,7 @@ func newWiringCmd(g *globalFlags) *cobra.Command {
 	save.Flags().StringVar(&saveName, "name", "", "the pod profile to store it as (default: the pod's default profile)")
 	save.Flags().BoolVar(&force, "force", false, "replace a profile of that name that already exists")
 	def := &cobra.Command{
-		Use: "default [NAME]", Short: "Show the pod's default profile, or make NAME the default", Args: cobra.MaximumNArgs(1),
+		Use: "default [NAME]", Short: "Show the active profile or apply NAME now and at boot", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
 			if len(args) == 1 {
@@ -240,7 +249,13 @@ func newWiringCmd(g *globalFlags) *cobra.Command {
 			return runWiringUpgrade(args[0], cmd.OutOrStdout())
 		},
 	}
-	cmd.AddCommand(list, show, export, save, def, del, upgrade)
+	deactivate := &cobra.Command{
+		Use: "deactivate", Short: "Clear the active profile and return J1 to passive settings where supported", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runWiringPodCmd(g, cmd.OutOrStdout(), map[string]any{"cmd": "wiring_default", "clear": true}, false)
+		},
+	}
+	cmd.AddCommand(list, show, export, save, def, del, upgrade, deactivate)
 	return cmd
 }
 
@@ -291,7 +306,7 @@ func runWiringShow(g *globalFlags, name string, out io.Writer) error {
 	}
 	if name == "" {
 		if l.Default == nil {
-			return fmt.Errorf("wiring: the pod has no wiring profiles yet: `benchpod wiring save <file> --name <board>` stores one")
+			return fmt.Errorf("wiring: no active profile: specify a name or `benchpod wiring save <file> --name <board>` stores one")
 		}
 		name = *l.Default
 	}
@@ -395,6 +410,9 @@ func runWiringPodCmd(g *globalFlags, out io.Writer, req map[string]any, read boo
 	_ = json.Unmarshal(raw, &r)
 	switch req["cmd"] {
 	case "wiring_default":
+		if v, ok := r["default"]; req["clear"] == true && (!ok || v != nil) {
+			return fmt.Errorf("pod did not confirm deactivation")
+		}
 		if d, ok := r["default"].(string); ok && d != "" {
 			if read {
 				fmt.Fprintf(out, "The pod's default wiring profile is %s.\n", d)
@@ -402,7 +420,7 @@ func runWiringPodCmd(g *globalFlags, out io.Writer, req map[string]any, read boo
 				fmt.Fprintf(out, "%s is now the pod's default wiring profile.\n", d)
 			}
 		} else {
-			fmt.Fprintln(out, "The pod has no wiring profiles yet.")
+			fmt.Fprintln(out, "No active profile.")
 		}
 	case "wiring_delete":
 		fmt.Fprintf(out, "Deleted %v from the pod.\n", req["name"])
