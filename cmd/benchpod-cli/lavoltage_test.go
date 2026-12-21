@@ -159,25 +159,13 @@ func TestLAVoltageVrefOut(t *testing.T) {
 	}
 }
 
-// --vref: the request carries it, the reply from the DUT shows source and state, and a pod without
-// pin 21 (no vref_out in the reply) prints as before.
 func TestLAVoltageVrefDUT(t *testing.T) {
 	stubLAVoltageProfile(t, "", false, nil)
-	addr, got := fakeLANPod(t, `{"status":"ok","data":{"mv":3300,"st":1,"readback_mv":3300,`+
-		`"vref_out":{"source":"dut","set_mv":0,"mv":3280,"state":"ok","up":true}}}`)
 	var out, warn strings.Builder
-	if err := runLAVoltage(&globalFlags{connection: addr}, 3300, "dut", &out, &warn); err != nil {
-		t.Fatal(err)
+	if code := run([]string{"la", "voltage", "3.3V", "--vref", "dut", "--connection", "127.0.0.1:1"}); code != exitUsage {
+		t.Errorf("exit %d", code)
 	}
-	if req := <-got; req != `{"cmd":"la_voltage","mv":3300,"vref":"dut"}` {
-		t.Errorf("request = %s", req)
-	}
-	if !strings.Contains(out.String(), "I/O reference (VREF OUT): 3.28 V, from the DUT (ok)") || warn.String() != "" {
-		t.Errorf("out %q warn %q", out.String(), warn.String())
-	}
-
-	// the DUT's rail is down: a warning that names the way back
-	addr, got = fakeLANPod(t, `{"status":"ok","data":{"mv":3300,"st":1,"readback_mv":3300,`+
+	addr, got := fakeLANPod(t, `{"status":"ok","data":{"mv":3300,"st":1,"readback_mv":3300,`+
 		`"vref_out":{"source":"dut","set_mv":0,"mv":90,"state":"dut_missing","up":false}}}`)
 	out.Reset()
 	warn.Reset()
@@ -187,8 +175,7 @@ func TestLAVoltageVrefDUT(t *testing.T) {
 	if req := <-got; req != `{"cmd":"la_voltage"}` {
 		t.Errorf("request = %s", req)
 	}
-	if !strings.Contains(out.String(), "from the DUT (dut_missing)") || !strings.Contains(warn.String(), "does not supply") ||
-		!strings.Contains(warn.String(), "--vref pod") {
+	if !strings.Contains(warn.String(), "disconnect") {
 		t.Errorf("out %q warn %q", out.String(), warn.String())
 	}
 

@@ -418,6 +418,9 @@ func (r *ciRunner) loadWiring(ctx context.Context) *ciExit {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return setupErr("wiring profile %s does not parse: %v", name, err)
 	}
+	if snap["vref"] != nil {
+		return setupErr("J1 pin 21 is VREF OUT only. Disconnect any DUT supply and remove vref from %s", name)
+	}
 	r.wiring = &ciWiring{Name: name, Raw: snap}
 	_ = json.Unmarshal(raw, &r.wiring.Pins)
 	r.run.Inputs.Wiring = ci.Wiring{Name: name, Snapshot: snap, SHA256: ci.CanonicalSHA256(snap)}

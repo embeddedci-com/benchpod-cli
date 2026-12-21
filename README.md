@@ -389,7 +389,6 @@ benchpod status --json     # the pod's raw status reply
 # Hardware (network):
 benchpod la voltage 3.3V                          # the DUT's I/O voltage for now (it normally comes from the wiring profile)
 benchpod la voltage 5V                            # digital board v4: 5 V I/O (see the 5 V page linked under la voltage)
-benchpod la voltage 3.3V --vref dut               # digital board v4: the DUT's rail on J1 pin 21 is the reference
 benchpod generate --waveform sine --freq 1kHz --path 3v3 --amplitude-v 1 --offset-v 1.65 --duration 2s   # DAC waveform
 benchpod measure --waveform sine --samples 1024   # DAC + ADC loopback
 benchpod capture --samples 1024 --format csv      # ADC snapshot
@@ -2076,7 +2075,7 @@ over the network, over USB and through embeddedci.com.
 
 | Flag | Meaning |
 |---|---|
-| `--vref pod\|dut` | Digital board v4 (firmware feature `vref_dut`): who supplies J1 pin 21 (VREF OUT). `dut`: the DUT's own I/O rail is wired to pin 21, so the pod switches both of its own sources off and uses it as the reference of its level shifters and pull resistors. The pod accepts 1.65 to 5.5 V there; otherwise it supplies pin 21 itself again and refuses with `BP0096`: power the DUT first. `pod` (the default) takes it back. Goes with a voltage (the pod's own I/O side, not 5V) or alone once one is set. The wiring profile key `"vref": "dut"` says the same. |
+| `--vref pod` | J1 pin 21 is VREF OUT only. Do not connect a DUT supply. |
 
 The pod forgets the voltage on a restart. When this machine is signed in
 (`benchpod login` or `BENCHPOD_API_KEY`) and the pod is registered to that account, setting it over the
