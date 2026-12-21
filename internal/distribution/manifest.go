@@ -40,6 +40,7 @@ type Bundle struct {
 	Manifest
 	raw, sig []byte
 	source   string
+	pinned   bool // fetched with an explicit release
 }
 
 var (
@@ -134,6 +135,7 @@ func Fetch(root, channel, release string, key ed25519.PublicKey) (*Bundle, error
 	if b.Channel != channel || (release != "" && b.Release != release) {
 		return nil, errors.New("signed feed does not match request")
 	}
+	b.pinned = release != ""
 	expiry, _ := time.Parse(time.RFC3339, b.Expires)
 	if !expiry.After(time.Now()) {
 		return nil, errors.New("distribution metadata expired")
@@ -304,12 +306,21 @@ func (b *Bundle) Mirror(dest string) error {
 		return e
 	}
 	defer os.RemoveAll(dir)
-	target := filepath.Join(dir, b.Channel, Platform())
-	if e = os.MkdirAll(target, 0700); e != nil {
-		return e
+	// Always keep the release layout (<channel>/<release>/<platform>) so
+	// --release X works against the mirror. The "latest" layout is only
+	// written when the bundle was fetched as the channel head; a pinned older
+	// release must not become the mirror's latest.
+	targets := []string{filepath.Join(dir, b.Channel, b.Release, Platform())}
+	if !b.pinned {
+		targets = append(targets, filepath.Join(dir, b.Channel, Platform()))
 	}
-	if e = b.stage(target); e != nil {
-		return e
+	for _, target := range targets {
+		if e = os.MkdirAll(target, 0700); e != nil {
+			return e
+		}
+		if e = b.stage(target); e != nil {
+			return e
+		}
 	}
 	return os.Rename(dir, dest)
 }
