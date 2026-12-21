@@ -133,3 +133,52 @@ func TestRFCloudAttach(t *testing.T) {
 		t.Fatal(err, released)
 	}
 }
+
+func TestRFCloudLeaseIDKnownBeforeAcquire(t *testing.T) {
+	id, err := newRFLeaseID()
+	if err != nil || !validRFLeaseID(id) {
+		t.Fatal(id, err)
+	}
+	for _, bad := range []string{"", "x_1", "l_a/b", "l_a?b", "l_a#b"} {
+		if validRFLeaseID(bad) {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+// The agent answers the acquire with a different (malformed) lease id: the
+// CLI must still release the id it generated.
+func TestRFCloudReleasesGeneratedLeaseOnBadResponse(t *testing.T) {
+	t.Setenv("BENCHPOD_API_KEY", "rf-key")
+	var lease, releasedID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/rf/devices":
+			fmt.Fprint(w, `{"devices":[{"id":"abc","connection":"embeddedci:lab"}]}`)
+		case "/api/rf/devices/abc/lease":
+			var body struct {
+				ID string `json:"lease_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lease = body.ID
+			fmt.Fprint(w, `{"lease_id":"../bad"}`)
+		case "/api/rf/devices/abc/lease/release":
+			var body struct {
+				ID string `json:"lease_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			releasedID = body.ID
+			fmt.Fprint(w, "{}")
+		default:
+			fmt.Fprint(w, `{"session":"cell_1","events":[]}`)
+		}
+	}))
+	defer srv.Close()
+	cmd := newRFCmd(&globalFlags{})
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"ble", "scan", "embeddedci:lab", "--server-url", srv.URL})
+	_ = cmd.Execute()
+	if lease == "" || releasedID != lease {
+		t.Fatalf("lease %q released %q", lease, releasedID)
+	}
+}
