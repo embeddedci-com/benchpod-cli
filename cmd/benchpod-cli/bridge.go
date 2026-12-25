@@ -131,11 +131,18 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(s)
 			}
+			if s.Slot == "" { // an EMC test build: off the network, no slot to report
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  slot=%s  pending=%t  ethernet=%t\nELF SHA256 %s\n", name, s.Version, s.Slot, s.Pending, s.Ethernet, s.Hash)
 			return nil
 		}}
 		if cmd.Name() == "update" {
 			cmd.Args = cobra.RangeArgs(1, 2)
+			cmd.Long = "Install the signed release, or a local signed image, over Wi-Fi.\n\n" +
+				"FILE can also be a signed EMC test build (0.1.8-emc or later, on a bridge that runs 0.1.8 or later).\n" +
+				"The bridge then leaves the Wi-Fi and transmits without a break. Hold its PAIR button for\n" +
+				"3 seconds to go back to the normal firmware; its settings are kept."
 			cmd.Flags().StringVar(&tag, "firmware-version", "", "Firmware release tag (default latest)")
 		}
 		if cmd.Name() == "unpair" {

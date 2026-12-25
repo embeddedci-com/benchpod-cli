@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,20 +164,51 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 
 // A .bpu is the detached signed manifest followed by the exact ESP-IDF binary.
 // The app descriptor starts at offset 32, with the ELF digest at offset 176.
-func inspect(b []byte, keys []fwsign.Key) (string, error) {
+// emc names an EMC test build's version ("0.1.8-emc"), "" for normal firmware.
+func inspect(b []byte, keys []fwsign.Key) (hash, emc string, err error) {
 	if len(b) < 128+208 || len(b) > 128+0x2e0000 {
-		return "", errors.New("invalid bridge bundle size")
+		return "", "", errors.New("invalid bridge bundle size")
 	}
 	img := b[128:]
 	result, _, m := fwsign.Verify(b[:128], img, fwsign.TargetBridge, keys)
 	if result != fwsign.ResultOK {
-		return "", fmt.Errorf("bridge signature check: %s", result)
+		return "", "", fmt.Errorf("bridge signature check: %s", result)
 	}
 	field := func(off int) string { return strings.TrimRight(string(img[off:off+32]), "\x00") }
-	if img[0] != 0xe9 || field(80) != "benchpod-wifi-bridge" || m.Version < 0x107 || field(48) != fwsign.UnpackVersion(m.Version) {
-		return "", errors.New("expected shared bridge firmware 0.1.7 or later")
+	if img[0] != 0xe9 || field(80) != "benchpod-wifi-bridge" {
+		return "", "", errors.New("not a Wi-Fi bridge image")
 	}
-	return hex.EncodeToString(img[176:208]), nil
+	hash = hex.EncodeToString(img[176:208])
+	version := field(48)
+	// An EMC test build carries asset version 0. Older ones have no way back without the pads.
+	if base, ok := strings.CutSuffix(version, "-emc"); ok {
+		if m.Version != 0 || !emcCapable(base) {
+			return "", "", fmt.Errorf("EMC test build %s cannot be installed over Wi-Fi: it needs to be 0.1.8-emc or later", version)
+		}
+		return hash, version, nil
+	}
+	if m.Version < 0x107 || version != fwsign.UnpackVersion(m.Version) {
+		return "", "", errors.New("expected shared bridge firmware 0.1.7 or later")
+	}
+	return hash, "", nil
+}
+
+// emcCapable reports whether bridge firmware "X.Y.Z" is 0.1.8 or later: the first that takes an EMC
+// test build over Wi-Fi, and whose EMC build goes back to the normal firmware with the PAIR button.
+func emcCapable(version string) bool {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var v uint64
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || (i > 0 && n > 0xFF) {
+			return false
+		}
+		v = v<<8 | n
+	}
+	return v >= 0x108
 }
 
 func (c *Client) Update(ctx context.Context, file string, progress io.Writer) (Status, error) {
@@ -194,7 +226,7 @@ func (c *Client) Update(ctx context.Context, file string, progress io.Writer) (S
 	return c.Install(ctx, b, fwsign.TrustedKeys(), progress)
 }
 func (c *Client) Install(ctx context.Context, b []byte, keys []fwsign.Key, progress io.Writer) (Status, error) {
-	hash, err := inspect(b, keys)
+	hash, emc, err := inspect(b, keys)
 	if err != nil {
 		return Status{}, err
 	}
@@ -209,11 +241,19 @@ func (c *Client) Install(ctx context.Context, b []byte, keys []fwsign.Key, progr
 		fmt.Fprintln(progress, "Already running this image")
 		return old, nil
 	}
+	if emc != "" && !emcCapable(old.Version) {
+		return old, fmt.Errorf("bridge firmware %s does not take an EMC test build over Wi-Fi: update it to 0.1.8 or later first", old.Version)
+	}
 	fmt.Fprintf(progress, "Verified signature. Uploading %d bytes to %s (%s)\n", len(b), old.Version, old.Slot)
 	if _, err = c.request(ctx, "POST", "update", bytes.NewReader(b)); err != nil {
 		return old, fmt.Errorf("upload failed; check bridge status before retrying: %w", err)
 	}
 	c.Close()
+	if emc != "" {
+		// It joins no network, so nothing can confirm it from here.
+		fmt.Fprintf(progress, "Installed EMC test build %s. The bridge leaves the Wi-Fi and transmits until you hold PAIR for 3 seconds: that brings back %s with its settings.\n", emc, old.Version)
+		return Status{Version: emc, Hash: hash, Pending: true}, nil
+	}
 	fmt.Fprintln(progress, "Waiting for reboot and image confirmation")
 	var last error
 	for {
