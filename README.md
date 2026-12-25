@@ -3236,7 +3236,7 @@ the profile's supply: `power_on`, `power_off`, `power_cycle` and the flash's pow
 `supply` (firmware 4.0.7 and later) or `efuse` (older firmware). The 3.3 V and 1.8 V supplies have no
 current monitor, so a `measure_power` step on a profile with one of them fails and says so.
 
-Only one of the 3.3 V and 1.8 V outputs may be on by default (firmware after 4.2.4): switching the second
+Only one of the 3.3 V and 1.8 V outputs may be on by default (firmware 4.2.5 or later): switching the second
 one on is refused with `BP0122`, and the first stays on. A board that needs both needs `"j1_3v3":true` and
 `"j1_1v8":true` in the pod's active profile. This is not short-circuit protection: if J1 pins 17 and 18 are
 bridged, the output that is on still reaches the other wire.
