@@ -20,6 +20,10 @@ import (
 )
 
 func bundle(t *testing.T, version string, target byte) ([]byte, fwsign.Key) {
+	return bundleAsset(t, version, target, 0x107)
+}
+
+func bundleAsset(t *testing.T, version string, target byte, asset uint32) ([]byte, fwsign.Key) {
 	t.Helper()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	trusted := fwsign.Key{Name: "test", Public: key.Public().(ed25519.PublicKey)}
@@ -35,7 +39,7 @@ func bundle(t *testing.T, version string, target byte) ([]byte, fwsign.Key) {
 	binary.LittleEndian.PutUint32(b[8:], uint32(len(img)))
 	hash := sha256.Sum256(img)
 	copy(b[12:], hash[:])
-	binary.LittleEndian.PutUint32(b[44:], 0x107)
+	binary.LittleEndian.PutUint32(b[44:], asset)
 	id := trusted.ID()
 	copy(b[56:], id[:])
 	copy(b[64:], ed25519.Sign(key, append([]byte(fwsign.Context), b[:64]...)))
@@ -45,23 +49,60 @@ func bundle(t *testing.T, version string, target byte) ([]byte, fwsign.Key) {
 func TestVerifyBridgeBundle(t *testing.T) {
 	b, k := bundle(t, "0.1.7", fwsign.TargetBridge)
 	keys := []fwsign.Key{k}
-	hash, err := inspect(b, keys)
-	if err != nil || hash != hex.EncodeToString(b[128+176:128+208]) {
+	hash, emc, err := inspect(b, keys)
+	if err != nil || emc != "" || hash != hex.EncodeToString(b[128+176:128+208]) {
 		t.Fatal(hash, err)
 	}
 	wrong, _ := bundle(t, "0.1.7", fwsign.TargetESP)
 	pod, _ := bundle(t, "0.1.5", fwsign.TargetBridge)
 	for _, bad := range [][]byte{nil, b[:128], wrong, pod, append(bytes.Clone(b), 0)} {
-		if _, err = inspect(bad, keys); err == nil {
+		if _, _, err = inspect(bad, keys); err == nil {
 			t.Fatal("invalid update accepted")
 		}
 	}
-	if _, err = inspect(b, nil); err == nil {
+	if _, _, err = inspect(b, nil); err == nil {
 		t.Fatal("untrusted signer accepted")
 	}
 	b[len(b)-1] ^= 1
-	if _, err = inspect(b, keys); err == nil {
+	if _, _, err = inspect(b, keys); err == nil {
 		t.Fatal("tampering accepted")
+	}
+}
+
+func TestEMCBuild(t *testing.T) {
+	b, k := bundleAsset(t, "0.1.8-emc", fwsign.TargetBridge, 0)
+	keys := []fwsign.Key{k}
+	if _, emc, err := inspect(b, keys); err != nil || emc != "0.1.8-emc" {
+		t.Fatal(emc, err)
+	}
+	for _, bad := range []struct {
+		version string
+		asset   uint32
+	}{{"0.1.7-emc", 0}, {"0.1.8-emc", 0x108}, {"0.1.8", 0}, {"x-emc", 0}, {"0.1.8-emc-emc", 0}} {
+		b, _ := bundleAsset(t, bad.version, fwsign.TargetBridge, bad.asset)
+		if _, _, err := inspect(b, keys); err == nil {
+			t.Errorf("accepted %s with asset version %#x", bad.version, bad.asset)
+		}
+	}
+	for _, tc := range []struct {
+		running string
+		uploads int
+	}{{"0.1.7", 0}, {"0.1.8", 1}} {
+		uploads := 0
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" {
+				uploads++
+				io.Copy(io.Discard, r.Body)
+				return
+			}
+			io.WriteString(w, `{"version":"`+tc.running+`","slot":"ota_0","elf_sha256":"`+hex.EncodeToString(make([]byte, 32))+`","pending":false}`)
+		}))
+		c := Client{base: server.URL + "/v1/", http: server.Client()}
+		s, err := c.Install(context.Background(), b, keys, io.Discard)
+		server.Close()
+		if uploads != tc.uploads || (err == nil) != (tc.uploads == 1) || (err == nil && s.Version != "0.1.8-emc") {
+			t.Errorf("on %s: %d uploads, %+v, %v", tc.running, uploads, s, err)
+		}
 	}
 }
 

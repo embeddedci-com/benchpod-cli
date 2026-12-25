@@ -2894,6 +2894,10 @@ or a combined .bpu). Local images also accept your developer key on development 
 The CLI verifies the signature, skips an identical image and checks the running ELF
 digest after reboot. Use `--json` for JSON. The default timeout is three minutes.
 
+FILE can also be a signed EMC test build (`0.1.8-emc` or later, on a bridge that runs 0.1.8 or
+later). The bridge then leaves the Wi-Fi and transmits without a break, so the CLI does not wait for it.
+Hold its PAIR button for 3 seconds to go back to the normal firmware; its settings are kept.
+
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--json` | off | Print JSON. |
