@@ -268,6 +268,7 @@ func TestCloudErrorHint(t *testing.T) {
 		want string
 	}{
 		{cloudStatus{State: "waiting-wifi", LastError: s("")}, "no network"},
+		{cloudStatus{State: "waiting-wifi", LastError: s("")}, "benchpod usb-bridge install"},
 		{cloudStatus{State: "backoff"}, "flash-self"}, // firmware without last_error
 		{cloudStatus{State: "backoff", LastError: s("dns lookup failed")}, "DNS"},
 		{cloudStatus{State: "backoff", LastError: s("tcp connect refused")}, "outbound HTTPS"},

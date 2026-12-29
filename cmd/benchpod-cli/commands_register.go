@@ -286,7 +286,8 @@ func describeNotConnected(name, host string, wait time.Duration, st cloudStatus,
 func cloudErrorHint(st cloudStatus, lastError string) string {
 	switch {
 	case st.State == "waiting-wifi":
-		return "the pod has no network. Check its Ethernet cable, or join Wi-Fi with `benchpod set-wifi`."
+		return "the pod has no network of its own. On USB-C only, run `benchpod usb-bridge install` once: this computer then " +
+			"carries its connection. Else check its Ethernet cable, or join Wi-Fi with `benchpod set-wifi`."
 	case st.State == "disabled":
 		return "the pod's cloud connection is off. Run `benchpod register` again."
 	case st.State != "" && st.LastError == nil:

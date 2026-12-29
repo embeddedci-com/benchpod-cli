@@ -417,7 +417,8 @@ func TestSetupCarriesOnWhenTheRegisteredPodIsNotConnectedYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !env.did("save") || env.saved == "" || !strings.Contains(out, "embeddedci:bench-01") {
+	// On USB only nothing else gets it online, so setup has to name the bridge.
+	if !env.did("save") || env.saved == "" || !strings.Contains(out, "embeddedci:bench-01") || !strings.Contains(out, "benchpod usb-bridge install") {
 		t.Fatalf("calls %v saved %q\n%s", env.calls, env.saved, out)
 	}
 	// Any other register error still stops it.
