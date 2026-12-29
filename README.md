@@ -2912,7 +2912,10 @@ Bridge:   24:0a:c4:00:00:03, firmware 0.1.9, genuine
 ```
 
 With NAME: the mode, firmware, slot, Ethernet and confirmation state of a standalone bridge.
-In `--json`, `mode` is `pod` or `standalone`.
+In `--json`, `mode` is `pod` or `standalone`. When the pod uses no bridge, `--json` succeeds and prints
+`{"mode":"none","pod":"...","state":"absent"}`: `state` is the pod's own Wi-Fi state, `"builtin":true`
+is added on a pod with built-in Wi-Fi, and `"bridge_ignored":true` when a bridge is there but built-in
+Wi-Fi is set up.
 
 | Flag | Default | Description |
 | --- | --- | --- |

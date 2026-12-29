@@ -121,6 +121,26 @@ func TestPodWithoutBridge(t *testing.T) {
 	}
 }
 
+// For a program, no bridge is an answer, not a failure.
+func TestPodWithoutBridgeJSON(t *testing.T) {
+	for _, tc := range []struct {
+		wifi map[string]any
+		want string
+	}{
+		{map[string]any{"state": "absent"}, `"state":"absent"}`},
+		{map[string]any{"state": "disabled"}, `"state":"disabled","builtin":true}`},
+		{map[string]any{"state": "connected", "bridge_ignored": true}, `"state":"connected","builtin":true,"bridge_ignored":true}`},
+	} {
+		_, out, err := runBridge(t, tc.wifi, nil, "status", "--json")
+		if err != nil || !strings.HasPrefix(out, `{"mode":"none","pod":"127.0.0.1`) || !strings.HasSuffix(out, tc.want+"\n") {
+			t.Errorf("out %q, err %v, want %s", out, err, tc.want)
+		}
+	}
+	if _, err := bridgeCmd(t, &globalFlags{connection: "127.0.0.1:1"}, "status", "--json"); err == nil {
+		t.Error("an unreachable pod is not \"no bridge\"")
+	}
+}
+
 func TestBridgeRestart(t *testing.T) {
 	ok := func() string { return okReply(map[string]any{"rebooting": true}) }
 	drop := func() string { runtime.Goexit(); return "" } // closes the connection without an answer

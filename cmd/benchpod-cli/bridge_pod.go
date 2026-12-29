@@ -24,6 +24,7 @@ const podBridgeTimeout = 20 * time.Second
 const (
 	bridgeModePod        = "pod"
 	bridgeModeStandalone = "standalone"
+	bridgeModeNone       = "none" // the pod uses no bridge
 
 	bridgeModePodText        = "managed by this pod, carries only its traffic"
 	bridgeModeStandaloneText = "standalone, set up by phone, serves every device on its Ethernet port"
@@ -50,6 +51,15 @@ type podBridgeStatus struct {
 	Genuine   bool   `json:"genuine"`
 	Problem   string `json:"problem,omitempty"`
 	Next      string `json:"next,omitempty"`
+}
+
+// noBridgeStatus is the --json status when the pod uses no bridge: an answer, not a failure.
+type noBridgeStatus struct {
+	Mode    string `json:"mode"`
+	Pod     string `json:"pod"`
+	State   string `json:"state"`                    // what the pod says of its own Wi-Fi
+	Builtin bool   `json:"builtin,omitempty"`        // the pod has built-in Wi-Fi ("absent": no radio)
+	Ignored bool   `json:"bridge_ignored,omitempty"` // a bridge is there, but built-in Wi-Fi is set up
 }
 
 func newPodBridgeStatus(where string, st wifiState) podBridgeStatus {
@@ -169,6 +179,10 @@ func showPodBridge(g *globalFlags, asJSON bool, out io.Writer) error {
 	st, err := readWifi(ctx, t.client)
 	if err != nil {
 		return wifiError("wifi-bridge status", err)
+	}
+	if st.Bridge == nil && asJSON {
+		return json.NewEncoder(out).Encode(noBridgeStatus{bridgeModeNone, t.where(), st.State,
+			st.State != "" && st.State != "absent", st.BridgeIgnored})
 	}
 	if st.Bridge == nil {
 		return fmt.Errorf("wifi-bridge status: %w", noPodBridge(t.where(), st, "status"))
