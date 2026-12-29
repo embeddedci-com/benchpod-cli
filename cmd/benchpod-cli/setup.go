@@ -598,6 +598,10 @@ func setupCloud(env setupEnv, ui *setupUI, o setupOpts, p setupPod, mv int) (str
 		// Registered; the pod connects once it has a network. Saving the connection (step 5)
 		// still matters, or the CLI keeps the previous default.
 		fmt.Fprintln(out, "     Registered. It connects to embeddedci.com once it has a network; setup carries on.")
+		if p.lanAddr == "" && isUSBLinkAddr(p.addr) {
+			fmt.Fprintln(out, "     On USB-C only, this computer carries its connection. Run this once:")
+			fmt.Fprintln(out, "       benchpod usb-bridge install")
+		}
 	}
 	if c := env.cloudStatus(p.addr); c.known && c.DeviceID != "" {
 		id := strings.TrimSpace(c.DeviceID)
