@@ -31,6 +31,7 @@ type Status struct {
 	Slot     string `json:"slot"`
 	Pending  bool   `json:"pending"`
 	Ethernet bool   `json:"ethernet"`
+	Reset    bool   `json:"reset,omitempty"` // the firmware takes a reset (0.1.9 or later)
 }
 type Client struct {
 	profile []byte
@@ -144,7 +145,7 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("bridge %s: %q", resp.Status, b)
+		return nil, &httpError{resp.StatusCode, resp.Status, b}
 	}
 	return b, nil
 }
