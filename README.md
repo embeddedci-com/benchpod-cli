@@ -2885,7 +2885,8 @@ A bridge works in one of two modes:
 
 ### `benchpod wifi-bridge pair`
 
-Run with NAME and briefly press PAIR within one minute of the prompt. Only pair on a
+Run with NAME and briefly press PAIR within one minute of the prompt. Not before: when no computer is
+asking, a press opens the bridge's phone setup and takes it off the network (0.1.10). Only pair on a
 trusted LAN. Protect the private credentials in `~/.config/benchpod-cli/bridges/`.
 Use `--json` for machine-readable status.
 
@@ -2992,7 +2993,7 @@ forget the local credentials without contacting the bridge, then `pair` again.
 ### `benchpod wifi-bridge reset`
 
 Erase a bridge's Wi-Fi, settings and pairings, so that it can be used with another pod or on
-another network. Nobody has to hold its FACTORY button. The bridge keeps its firmware, its label and
+another network. Nobody has to hold its PAIR button. The bridge keeps its firmware, its label and
 its identity certificate. The command lists what it erases and asks first.
 
 ```sh

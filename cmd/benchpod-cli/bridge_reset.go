@@ -26,7 +26,7 @@ func newBridgeResetCmd(g *globalFlags) *cobra.Command {
 		Use:   "reset [NAME]",
 		Short: "Erase a bridge's Wi-Fi, settings and pairings, for another pod or network",
 		Long: "Erase a Wi-Fi bridge's settings, so that it can be used with another pod or on another\n" +
-			"network. Nobody has to hold its FACTORY button. The bridge keeps its firmware, its label\n" +
+			"network. Nobody has to hold its PAIR button. The bridge keeps its firmware, its label\n" +
 			"and its identity certificate.\n\n" +
 			"With NAME: a standalone bridge that this computer is paired with (bridge firmware 0.1.9\n" +
 			"or later). This also removes this computer's stored credentials for it.\n" +

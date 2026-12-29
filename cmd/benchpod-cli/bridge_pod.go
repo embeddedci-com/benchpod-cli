@@ -111,7 +111,11 @@ func (s podBridgeStatus) next() string {
 	case s.emcBuild():
 		return "hold PAIR on the bridge for 3 seconds to go back to its normal firmware"
 	case has("paired with another pod"):
-		return "press PAIR on the bridge once; this pod then pairs with it"
+		// The problem says what to do with the PAIR button. From bridge 0.1.10 that is a hold, before it a press.
+		if has("press PAIR") {
+			return "press PAIR on the bridge once; it forgets its network, and this pod then pairs with it"
+		}
+		return "hold PAIR on the bridge for 10 seconds; that erases its settings, and this pod then pairs with it"
 	case has("no identity certificate"):
 		return "contact EmbeddedCI for a new certificate; until then the pod gives this bridge no Wi-Fi password"
 	case has("identity check failed"):
