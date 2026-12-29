@@ -176,6 +176,14 @@ func TestStandaloneBridgeStatus(t *testing.T) {
 	wantAll(t, out, `"mode":"standalone"`, `"version":"0.1.9"`, `"ethernet":true`)
 }
 
+func TestBridgeUpdateMissingFile(t *testing.T) {
+	startBridgeAPI(t, bridgeStatus(""), nil)
+	_, err := bridgeCmd(t, &globalFlags{}, "update", testBridge, "no-such-image.bpu")
+	if err == nil || !strings.Contains(err.Error(), "no-such-image.bpu") || strings.Contains(err.Error(), "pair") {
+		t.Errorf("err %v", err)
+	}
+}
+
 // A computer that the bridge does not know, or that has no credentials, reads which command helps.
 func TestStandaloneBridgeNotPaired(t *testing.T) {
 	f := startBridgeAPI(t, "", nil)

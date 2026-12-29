@@ -253,12 +253,17 @@ func targetIsUSBLink(t *podTarget) bool {
 	return !t.spec.IsCloud() && ip != nil && usbLinkNet.Contains(ip)
 }
 
-// withPairHint adds the next step when a standalone bridge does not know this computer, or this
-// computer has no credentials for it.
-func withPairHint(name string, err error) error {
+// openBridge is bridge.New with the next step when this computer has no credentials for the bridge.
+func openBridge(ip, name string) (*bridge.Client, error) {
+	c, err := bridge.New(ip, name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("this computer is not paired with %s. Next: benchpod wifi-bridge pair %s", name, name)
+		return nil, fmt.Errorf("this computer is not paired with %s. Next: benchpod wifi-bridge pair %s", name, name)
 	}
+	return c, err
+}
+
+// withPairHint adds the next step when a standalone bridge does not know this computer.
+func withPairHint(name string, err error) error {
 	if errors.Is(err, bridge.ErrNotPaired) {
 		return fmt.Errorf("%s does not know this computer (it was reset or this computer was unpaired). "+
 			"Next: benchpod wifi-bridge pair %s", name, name)

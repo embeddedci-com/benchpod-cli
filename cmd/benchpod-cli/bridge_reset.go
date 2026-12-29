@@ -83,9 +83,9 @@ func resetStandaloneBridge(parent context.Context, g *globalFlags, target string
 	if err != nil {
 		return "", err
 	}
-	c, err := bridge.New(ip, name)
+	c, err := openBridge(ip, name)
 	if err != nil {
-		return "", withPairHint(name, err)
+		return "", err
 	}
 	defer c.Close()
 	st, err := c.Status(ctx)

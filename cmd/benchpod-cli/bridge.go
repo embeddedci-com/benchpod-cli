@@ -95,9 +95,9 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 			if cmd.Name() == "pair" {
 				s, err = bridge.Pair(ctx, ip, name, cmd.ErrOrStderr())
 			} else {
-				c, e := bridge.New(ip, name)
+				c, e := openBridge(ip, name)
 				if e != nil {
-					return withPairHint(name, e)
+					return e
 				}
 				defer c.Close()
 				switch cmd.Name() {
