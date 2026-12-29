@@ -727,3 +727,28 @@ func TestUSBPodsForPicksThePodByName(t *testing.T) {
 		t.Errorf("an unknown name picked %v", got)
 	}
 }
+
+// A pod on USB only that mDNS does not hear, or that --connection usb:<name> names: setup used to say
+// it had no network and ask for Ethernet or Wi-Fi, and failed with --yes.
+func TestSetupUsesTheUSBLinkOfAPodFoundOnItsConsole(t *testing.T) {
+	const addr = "10.237.8.85:8080"
+	link := func(device string) string {
+		return map[string]string{"/dev/a": addr, "": addr}[device]
+	}
+	pods := withUSBLinks([]setupPod{{device: "/dev/a"}, {device: "/dev/old"}, {device: "/dev/a", addr: "10.0.0.5:8080"}}, false, link)
+	if pods[0].addr != addr || pods[0].lanAddr != "" || pods[1].addr != "" || pods[2].addr != "10.0.0.5:8080" {
+		t.Fatalf("got %+v", pods)
+	}
+	env := &fakeSetupEnv{pods: pods[:1], laMV: 3300}
+	out, err := runSetupWith(t, env, "", setupOpts{yes: true, noRegister: true})
+	if err != nil || env.saved != "usb" {
+		t.Fatalf("err %v saved %q\n%s", err, env.saved, out)
+	}
+	// The console could not be opened: the link alone finds the pod, only when told to look.
+	if got := withUSBLinks(nil, true, link); len(got) != 1 || got[0].addr != addr {
+		t.Fatalf("got %+v", got)
+	}
+	if got := withUSBLinks(nil, false, link); len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
