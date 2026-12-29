@@ -677,6 +677,10 @@ func (e *realSetupEnv) find() ([]setupPod, error) {
 			}
 			pods = append(pods, p)
 		}
+		pods = withUSBLinks(pods, spec.Device == "" && len(serialPods) == 0, e.usbLink(spec.Pod))
+		if len(pods) == 1 && spec.Pod != "" {
+			pods[0].usbConn = raw
+		}
 		if len(pods) == 0 && spec.Pod != "" && len(serialPods) > 0 {
 			var ids []string
 			for _, sp := range serialPods {
@@ -697,7 +701,37 @@ func (e *realSetupEnv) find() ([]setupPod, error) {
 		checkPod(&netPods[i])
 	}
 	correlate(netPods, serialPods)
-	return mergeSetupPods(serialPods, netPods), nil
+	pods := mergeSetupPods(serialPods, netPods)
+	return withUSBLinks(pods, len(pods) == 0, e.usbLink("")), nil
+}
+
+// usbLink looks up a pod's API address on its USB network link: by its console device, or with ""
+// from this computer's end of the link.
+func (e *realSetupEnv) usbLink(pod string) func(device string) string {
+	return func(device string) string {
+		if device == "" {
+			return localUSBPod(pod)
+		}
+		return (&globalFlags{}).usbLinkAddr(device, "")
+	}
+}
+
+// withUSBLinks gives a pod found on its console, but with no address, the one on its USB network
+// link when that answers: mDNS does not always hear a pod there, and `--connection usb` does not
+// browse. Without it setup asked for Ethernet or Wi-Fi on a pod that works over the cable. When
+// lookLocal (no pod found: no access to the console, say) the link alone finds the pod.
+func withUSBLinks(pods []setupPod, lookLocal bool, link func(device string) string) []setupPod {
+	for i := range pods {
+		if pods[i].addr == "" && pods[i].device != "" {
+			pods[i].addr = link(pods[i].device)
+		}
+	}
+	if len(pods) == 0 && lookLocal {
+		if addr := link(""); addr != "" {
+			pods = append(pods, setupPod{addr: addr})
+		}
+	}
+	return pods
 }
 
 // usbPodsFor keeps the USB pods a connection names: a device path picks that port, usb:<name>
