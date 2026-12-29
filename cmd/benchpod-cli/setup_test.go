@@ -18,6 +18,8 @@ type fakeSetupEnv struct {
 	findErr   error
 	leaseAddr string // what waitForAddress returns
 	wifiAddr  string // what setWifi returns
+	usbDown   bool   // the USB link stops answering (built-in Wi-Fi turned it off)
+	has5V     bool   // a digital v4 pod
 	laMV      int    // the pod's current LA voltage
 	cloud     cloudState
 	who       string
@@ -25,13 +27,18 @@ type fakeSetupEnv struct {
 	afterReg  cloudState // cloud state after register
 	profileMV int        // la_mv in the stored wiring profile, 0 = none
 	saveErr   error      // what saveLaMV fails with
-	latest    string     // latest firmware release, "" = unknown
-	regErr    error      // what register returns after registering
-	pairMsg   string     // what pair prints
-	pairErr   error      // what pair fails with
+
+	podProfileMV int    // la_mv in the profile on the pod itself
+	podSaveErr   error  // what saveLaMVOnPod fails with
+	latest       string // latest firmware release, "" = unknown
+	regErr       error  // what register returns after registering
+	pairMsg      string // what pair prints
+	pairErr      error  // what pair fails with
 
 	calls      []string
 	wifiSSID   string
+	wifiTarget string
+	laTarget   string
 	wifiPW     string
 	setMV      int
 	registered string
@@ -50,18 +57,30 @@ func (f *fakeSetupEnv) waitForAddress(string, time.Duration) (string, error) {
 	}
 	return f.leaseAddr, nil
 }
-func (f *fakeSetupEnv) setWifi(_, ssid, pw string) (string, error) {
+func (f *fakeSetupEnv) answers(string) bool { return !f.usbDown }
+func (f *fakeSetupEnv) setWifi(target, ssid, pw string) (string, error) {
+	f.wifiTarget = target
 	f.calls = append(f.calls, "wifi")
 	f.wifiSSID, f.wifiPW = ssid, pw
 	return f.wifiAddr, nil
 }
 func (f *fakeSetupEnv) readPassword() (string, error) { return "typed-pw", nil }
-func (f *fakeSetupEnv) laVoltage(_ string, mv int) (int, error) {
+func (f *fakeSetupEnv) laVoltage(target string, mv int) (int, bool, error) {
+	f.laTarget = target
 	if mv != 0 {
 		f.calls = append(f.calls, "set-la")
 		f.setMV, f.laMV = mv, mv
 	}
-	return f.laMV, nil
+	return f.laMV, f.has5V, nil
+}
+func (f *fakeSetupEnv) saveLaMVOnPod(target string, mv int) (bool, error) {
+	f.calls = append(f.calls, "save-on-pod")
+	if f.podSaveErr != nil {
+		return false, f.podSaveErr
+	}
+	changed := f.podProfileMV != mv
+	f.podProfileMV = mv
+	return changed, nil
 }
 func (f *fakeSetupEnv) saveLaMV(id string, mv int) (bool, error) {
 	f.calls = append(f.calls, "save-profile")
@@ -352,18 +371,20 @@ func TestSetupProfileSaveFailureOnlyWarns(t *testing.T) {
 	env := &fakeSetupEnv{
 		pods: []setupPod{{addr: "10.0.0.5:8080", cloud: registeredMine}}, cloud: registeredMine,
 		who: "you@example.com", account: map[string]string{"dev-1": "bench-01"}, saveErr: errors.New("PUT: 400 invalid wiring"),
+		podSaveErr: errors.New("BP0016: the bus is busy"),
 	}
 	out, err := runSetupWith(t, env, "", setupOpts{laVoltageMV: 3300, yes: true})
 	if err != nil {
 		t.Fatalf("setup failed on a profile save error: %v", err)
 	}
 	if env.setMV != 3300 || !env.did("save") || !strings.Contains(out, "Set to 3.3 V on the pod.\n") ||
-		!strings.Contains(out, "Warning: could not save it to the pod's wiring profile on embeddedci.com: PUT: 400 invalid wiring") {
+		!strings.Contains(out, "Warning: could not save it to the pod's wiring profile: BP0016: the bus is busy") {
 		t.Fatalf("calls %v\n%s", env.calls, out)
 	}
 }
 
-func TestSetupSkipsTheProfileWhenNotOnTheAccount(t *testing.T) {
+// Without access to the pod's profile on embeddedci.com, setup saves the voltage on the pod itself.
+func TestSetupSavesTheVoltageOnThePodWhenNotOnTheAccount(t *testing.T) {
 	cases := map[string]*fakeSetupEnv{
 		"not signed in": {pods: []setupPod{{addr: "a:8080", cloud: registeredMine}}, cloud: registeredMine,
 			account: map[string]string{"dev-1": "x"}},
@@ -377,7 +398,7 @@ func TestSetupSkipsTheProfileWhenNotOnTheAccount(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if env.did("save-profile") || !strings.Contains(out, "Set to 3.3 V on the pod.\n") {
+		if env.did("save-profile") || env.podProfileMV != 3300 || !strings.Contains(out, "Set to 3.3 V on the pod and saved to its wiring profile.\n") {
 			t.Errorf("%s: calls %v\n%s", name, env.calls, out)
 		}
 	}
@@ -500,6 +521,121 @@ func TestSetupSavesUSBForAPodOnlyOnItsUSBLink(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// --ssid used to be ignored on a pod reachable at its USB network address: setup said "Done" and
+// never touched Wi-Fi.
+func TestSetupHonorsSSIDOnAPodOnItsUSBLink(t *testing.T) {
+	const usbAddr, wifiAddr = "10.237.8.85:8080", "192.168.1.60:8080"
+	cases := []struct {
+		name               string
+		pod                setupPod
+		usbDown            bool // built-in Wi-Fi turns the link off, a Wi-Fi bridge does not
+		lease              bool // the address comes only after the join
+		wantTarget, driven string
+	}{
+		{"built-in Wi-Fi", setupPod{device: "/dev/a", addr: usbAddr}, true, false, "/dev/a", wifiAddr},
+		{"Wi-Fi bridge on v4", setupPod{device: "/dev/a", addr: usbAddr}, false, false, "/dev/a", usbAddr},
+		{"bridge, address later", setupPod{device: "/dev/a", addr: usbAddr}, false, true, "/dev/a", usbAddr},
+		{"no console", setupPod{addr: usbAddr}, false, false, usbAddr, usbAddr},
+		{"--connection usb:<name>", setupPod{device: "/dev/a", addr: usbAddr, usbConn: "usb:benchpod-baea06"}, false, false, "/dev/a", usbAddr},
+		{"--connection 10.237.x.y", setupPod{addr: usbAddr, saveAs: usbAddr}, true, false, usbAddr, wifiAddr},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := &fakeSetupEnv{pods: []setupPod{c.pod}, laMV: 3300, usbDown: c.usbDown, wifiAddr: wifiAddr}
+			if c.lease {
+				env.wifiAddr, env.leaseAddr = "", wifiAddr
+			}
+			out, err := runSetupWith(t, env, "s3cret\n", setupOpts{ssid: "lab-net", passwordStdin: true, yes: true, noRegister: true})
+			if err != nil {
+				t.Fatalf("setup: %v\n%s", err, out)
+			}
+			if env.wifiSSID != "lab-net" || env.wifiPW != "s3cret" || env.wifiTarget != c.wantTarget {
+				t.Errorf("ssid %q pw %q target %q\n%s", env.wifiSSID, env.wifiPW, env.wifiTarget, out)
+			}
+			if env.did("wait") != c.lease {
+				t.Errorf("calls %v", env.calls)
+			}
+			if env.laTarget != c.driven {
+				t.Errorf("went on at %q, want %q", env.laTarget, c.driven)
+			}
+			if env.saved != wifiAddr || !strings.Contains(out, "The pod is on the network at 192.168.1.60.") {
+				t.Errorf("saved %q\n%s", env.saved, out)
+			}
+		})
+	}
+	// No password to use under --yes: say so, before anything is saved.
+	env := &fakeSetupEnv{pods: []setupPod{{device: "/dev/a", addr: usbAddr}}, laMV: 3300}
+	_, err := runSetupWith(t, env, "", setupOpts{ssid: "lab-net", yes: true})
+	if !errors.Is(err, errNeedsAnswer) || !strings.Contains(err.Error(), "--password-stdin") || env.did("save") {
+		t.Fatalf("err %v calls %v", err, env.calls)
+	}
+}
+
+func TestSetupOffersTheNetworkOnAPodOnItsUSBLink(t *testing.T) {
+	newEnv := func() *fakeSetupEnv {
+		return &fakeSetupEnv{pods: []setupPod{{device: "/dev/a", addr: "10.237.8.85:8080"}}, laMV: 3300,
+			leaseAddr: "10.0.0.7:8080", wifiAddr: "10.0.0.8:8080"}
+	}
+	for _, c := range []struct{ input, call, saved string }{
+		{"1\n", "wait", "10.0.0.7:8080"},
+		{"2\nlab-net\n", "wifi", "10.0.0.8:8080"},
+		{"3\n", "", "usb"},
+	} {
+		env := newEnv()
+		out, err := runSetupWith(t, env, c.input, setupOpts{noRegister: true, ethernetWait: time.Second})
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", c.input, err, out)
+		}
+		for _, want := range []string{"1) Ethernet", "2) Wi-Fi", "3) USB only"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("no %q:\n%s", want, out)
+			}
+		}
+		for _, call := range []string{"wait", "wifi"} {
+			if env.did(call) != (call == c.call) {
+				t.Errorf("%q: calls %v", c.input, env.calls)
+			}
+		}
+		if env.saved != c.saved {
+			t.Errorf("%q: saved %q, want %q", c.input, env.saved, c.saved)
+		}
+	}
+}
+
+func TestSetupSaysWhenItDoesNotUseSSID(t *testing.T) {
+	env := &fakeSetupEnv{pods: []setupPod{{addr: "10.237.8.85:8080", lanAddr: "192.168.1.220:8080"}}, laMV: 3300}
+	out, err := runSetupWith(t, env, "", setupOpts{ssid: "lab-net", yes: true, noRegister: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.did("wifi") || !strings.Contains(out, "--ssid lab-net was not used") {
+		t.Fatalf("calls %v\n%s", env.calls, out)
+	}
+}
+
+func TestSetupOffers5VOnlyOnDigitalV4(t *testing.T) {
+	pod := []setupPod{{addr: "10.0.0.5:8080"}}
+	env := &fakeSetupEnv{pods: pod, has5V: true}
+	out, err := runSetupWith(t, env, "3\n", setupOpts{noRegister: true})
+	if err != nil || env.setMV != 5000 || !strings.Contains(out, "3) 5 V") || !strings.Contains(out, "Set to 5 V on the pod and saved to its wiring profile.") {
+		t.Fatalf("err %v set %d\n%s", err, env.setMV, out)
+	}
+	env = &fakeSetupEnv{pods: pod, has5V: true}
+	if _, err = runSetupWith(t, env, "", setupOpts{yes: true}); err == nil || !strings.Contains(err.Error(), "--la-voltage 5V") {
+		t.Fatalf("got %v", err)
+	}
+	env = &fakeSetupEnv{pods: pod, has5V: true, laMV: 3300}
+	if out, _ = runSetupWith(t, env, "", setupOpts{yes: true, noRegister: true}); !strings.Contains(out, "la voltage 1.8V|3.3V|5V") {
+		t.Fatalf("%s", out)
+	}
+	// Any other pod refuses 5 V: it is not offered, and 3 is no answer.
+	env = &fakeSetupEnv{pods: pod}
+	out, err = runSetupWith(t, env, "3\n1\n", setupOpts{noRegister: true})
+	if err != nil || env.setMV != 3300 || strings.Contains(out, "5 V (") {
+		t.Fatalf("err %v set %d\n%s", err, env.setMV, out)
 	}
 }
 

@@ -343,3 +343,41 @@ func TestNotPairedHintWhenThePodIsPluggedInHere(t *testing.T) {
 		}
 	}
 }
+
+// setup, for a pod it found only on its USB network link (no console), pairs over that link: the
+// network address it saves later needs it.
+func TestPairAtUSBLink(t *testing.T) {
+	status := func(pairing string) string {
+		return `{"status":"ok","data":{"version":"4.2.7","api":2,"min_client_api":2` + pairing + `}}`
+	}
+	usb := newRecordingPod(t, map[string]string{"status": status(`,"lan_pairing":true`), "lan_clients": lanClientsReply,
+		"lan_tls": `{"status":"ok","data":{"sha256":"abcd"}}`})
+	msg, err := pairAtUSBLink(usb.addr, "192.0.2.7:8080")
+	if err != nil || !strings.Contains(msg, "Paired this computer") {
+		t.Fatalf("msg %q err %v", msg, err)
+	}
+	if got := strings.Join(usb.cmds(), ","); !strings.Contains(got, "lan_clients add=") {
+		t.Errorf("USB link got %s", got)
+	}
+	if pin, ok := tcpclient.GetPin("192.0.2.7:8080"); !ok || pin.SHA256 != "abcd" {
+		t.Errorf("pin = %+v, %v", pin, ok)
+	}
+	for _, pairing := range []string{"", `,"lan_pairing":false`} { // older firmware; pairing off
+		pod := newRecordingPod(t, map[string]string{"status": status(pairing)})
+		if msg, err := pairAtUSBLink(pod.addr, ""); msg != "" || err != nil || len(pod.cmds()) != 1 {
+			t.Errorf("%q: msg %q err %v cmds %v", pairing, msg, err, pod.cmds())
+		}
+	}
+}
+
+func TestSetupReads5VFromTheVrefOut(t *testing.T) {
+	for reply, want := range map[string]bool{
+		`{"status":"ok","data":{"mv":0,"readback_mv":0,"vref_out":{"source":"bank","set_mv":0,"mv":0,"state":"ok","up":false}}}`: true,
+		`{"status":"ok","data":{"mv":0,"readback_mv":0}}`:                                                                        false,
+	} {
+		pod := newRecordingPod(t, map[string]string{"": reply})
+		if mv, has5V, err := (&realSetupEnv{g: &globalFlags{}}).laVoltage(pod.addr, 0); err != nil || mv != 0 || has5V != want {
+			t.Errorf("mv %d has5V %v err %v, want %v", mv, has5V, err, want)
+		}
+	}
+}

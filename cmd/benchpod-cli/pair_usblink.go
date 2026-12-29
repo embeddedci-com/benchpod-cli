@@ -210,14 +210,34 @@ func pairOverUSBLink(lanAddr string) (msg string, ok bool, err error) {
 	if err != nil || usb == "" {
 		return "", err != nil, err
 	}
+	msg, err = pairHere(ctx, usb, lanAddr, st.usbIP)
+	return msg, true, err
+}
+
+// pairAtUSBLink pairs this computer with the pod whose USB link address is usbAddr, and pins its
+// certificate for lanAddr when it has one. "" when there is nothing to say: no pairing on this
+// firmware, or pairing is off.
+func pairAtUSBLink(usbAddr, lanAddr string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if st := readLanPodState(ctx, usbAddr); !st.known || !st.pairing {
+		return "", nil
+	}
+	return pairHere(ctx, usbAddr, lanAddr, hostOf(usbAddr))
+}
+
+// pairHere adds this computer to the pod's list over its USB link, dialed at usbAddr.
+func pairHere(ctx context.Context, usbAddr, lanAddr, shown string) (string, error) {
 	key, err := tcpclient.ClientKeyHash()
 	if err != nil {
-		return "", true, fmt.Errorf("pair: %w", err)
+		return "", fmt.Errorf("pair: %w", err)
 	}
 	name := tcpclient.PairingName()
-	if _, err := lanClientsAll(ctx, &tcpclient.Client{Addr: usb}, map[string]any{"cmd": "lan_clients", "add": name, "spki_sha256": key}); err != nil {
-		return "", true, fmt.Errorf("pair this computer over the pod's USB link: %w", err)
+	if _, err := lanClientsAll(ctx, &tcpclient.Client{Addr: usbAddr}, map[string]any{"cmd": "lan_clients", "add": name, "spki_sha256": key}); err != nil {
+		return "", fmt.Errorf("pair this computer over the pod's USB link: %w", err)
 	}
-	pinLanCertOverUSBLink(ctx, usb, lanAddr)
-	return fmt.Sprintf("Paired this computer (%s) with it over its USB link (%s), so it can drive the pod over the network too.", name, st.usbIP), true, nil
+	if lanAddr != "" {
+		pinLanCertOverUSBLink(ctx, usbAddr, lanAddr)
+	}
+	return fmt.Sprintf("Paired this computer (%s) with it over its USB link (%s), so it can drive the pod over the network too.", name, shown), nil
 }
