@@ -51,7 +51,7 @@ func resolveBridge(ctx context.Context, target string) (string, string, error) {
 }
 
 func newBridgeCmd(g *globalFlags) *cobra.Command {
-	root := &cobra.Command{Use: "wifi-bridge", Short: "Pair and update a standalone Ethernet to Wi-Fi bridge"}
+	root := &cobra.Command{Use: "wifi-bridge", Short: "Pair, update and reset an Ethernet to Wi-Fi bridge"}
 	for _, op := range []struct {
 		use, short string
 		timeout    time.Duration
@@ -151,5 +151,6 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 		cmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON")
 		root.AddCommand(cmd)
 	}
+	root.AddCommand(newBridgeResetCmd(g))
 	return root
 }

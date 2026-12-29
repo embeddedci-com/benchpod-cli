@@ -23,6 +23,7 @@ bridge certificate on first contact. A reboot briefly interrupts downstream devi
 benchpod wifi-bridge pair benchpod-bridge-abcdef
 benchpod wifi-bridge status benchpod-bridge-abcdef
 benchpod wifi-bridge update benchpod-bridge-abcdef
+benchpod wifi-bridge reset benchpod-bridge-abcdef   # for a pod or another network
 ```
 
 ## Breaking changes in 0.10
@@ -2919,6 +2920,31 @@ forget the local credentials without contacting the bridge, then `pair` again.
 | --- | --- | --- |
 | `--json` | off | Print JSON. |
 | `--local-only` | off | Remove the local credentials only; do not contact the bridge. |
+
+### `benchpod wifi-bridge reset`
+
+Erase a bridge's Wi-Fi, settings and pairings, so that it can be used with another pod or on
+another network. Nobody has to hold its FACTORY button. The bridge keeps its firmware, its label and
+its identity certificate. The command lists what it erases and asks first.
+
+```sh
+benchpod wifi-bridge reset benchpod-bridge-abcdef      # a standalone bridge, paired with this computer
+benchpod wifi-bridge reset --connection usb            # the bridge that a pod manages, through the pod
+```
+
+With NAME it needs bridge firmware 0.1.9 or later: run `wifi-bridge update` first on an older one. It
+also removes this computer's stored credentials for the bridge. To use the bridge with a pod
+afterwards, connect it to the pod's Ethernet port, unplug and replug its power, and run
+`benchpod set-wifi`. Without a pod it opens its phone setup network after 12 seconds.
+
+Without NAME it goes to the pod on USB, or the one that `--connection` names, and works with the
+bridge firmware the pod already uses. The pod pairs with the bridge again by itself. A pod that is
+reached through the bridge goes offline until `benchpod set-wifi` over USB.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--yes` | off | Skip the confirmation prompt. |
+| `--json` | off | Print JSON. |
 
 ### `benchpod usb-bridge`
 
