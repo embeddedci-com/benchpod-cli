@@ -26,13 +26,14 @@ const (
 	bridgeModeStandalone = "standalone"
 	bridgeModeNone       = "none" // the pod uses no bridge
 
-	bridgeModePodText        = "managed by this pod, carries only its traffic"
-	bridgeModeStandaloneText = "standalone, set up by phone, serves every device on its Ethernet port"
+	bridgeModeStandaloneText = "Generic (standalone), serves every device on its Ethernet port"
 )
 
-// standaloneStatus is the --json status of a standalone bridge.
+// standaloneStatus is the --json status of a standalone bridge. "mode" says how it is managed, since CLI
+// 0.12.6; "bridge_mode" is the bridge's own mode.
 type standaloneStatus struct {
-	Mode string `json:"mode"`
+	Mode       string `json:"mode"`
+	BridgeMode string `json:"bridge_mode"`
 	bridge.Status
 }
 
@@ -51,6 +52,9 @@ type podBridgeStatus struct {
 	Genuine   bool   `json:"genuine"`
 	Problem   string `json:"problem,omitempty"`
 	Next      string `json:"next,omitempty"`
+	// What the bridge is for, "pod" or "generic", and whether its phone setup is open (bridge 0.1.10).
+	BridgeMode string `json:"bridge_mode,omitempty"`
+	Setup      bool   `json:"setup,omitempty"`
 }
 
 // noBridgeStatus is the --json status when the pod uses no bridge: an answer, not a failure.
@@ -66,7 +70,7 @@ func newPodBridgeStatus(where string, st wifiState) podBridgeStatus {
 	b := st.Bridge
 	s := podBridgeStatus{Mode: bridgeModePod, Pod: where, State: st.State, Connected: st.Connected, SSID: st.SSID,
 		RSSI: b.RSSI, Channel: b.Channel, MAC: b.MAC, Firmware: b.Firmware, Paired: b.Paired, Genuine: b.Genuine,
-		Problem: st.problem()}
+		Problem: st.problem(), BridgeMode: b.Mode, Setup: b.Setup}
 	s.Next = s.next()
 	return s
 }
@@ -77,6 +81,9 @@ func (s podBridgeStatus) emcBuild() bool { return strings.HasSuffix(s.Firmware, 
 func (s podBridgeStatus) stateText() string {
 	if s.emcBuild() {
 		return "EMC test build: transmits all the time and joins no network"
+	}
+	if s.Setup {
+		return "phone setup is open, not on a network now"
 	}
 	switch s.State {
 	case "connected":
@@ -104,7 +111,11 @@ func (s podBridgeStatus) next() string {
 	case s.emcBuild():
 		return "hold PAIR on the bridge for 3 seconds to go back to its normal firmware"
 	case has("paired with another pod"):
-		return "press PAIR on the bridge once; this pod then pairs with it"
+		// The problem says what to do with the PAIR button. From bridge 0.1.10 that is a hold, before it a press.
+		if has("press PAIR") {
+			return "press PAIR on the bridge once; it forgets its network, and this pod then pairs with it"
+		}
+		return "hold PAIR on the bridge for 10 seconds; that erases its settings, and this pod then pairs with it"
 	case has("no identity certificate"):
 		return "contact EmbeddedCI for a new certificate; until then the pod gives this bridge no Wi-Fi password"
 	case has("identity check failed"):
@@ -115,6 +126,9 @@ func (s podBridgeStatus) next() string {
 		return "benchpod wifi-bridge restart, then " + status + " again"
 	case !s.Paired:
 		return "the pod pairs with it by itself; wait a few seconds, then run " + status + " again"
+	}
+	if s.Setup {
+		return "scan the QR code on the bridge's label, or run benchpod set-wifi --ssid <network>"
 	}
 	switch s.State {
 	case "unconfigured":
@@ -130,7 +144,11 @@ func (s podBridgeStatus) next() string {
 }
 
 func (s podBridgeStatus) print(out io.Writer) {
-	fmt.Fprintf(out, "Mode:     %s\n", bridgeModePodText)
+	mode := s.BridgeMode
+	if mode == "" { // older firmware: a bridge that a pod sees is that pod's
+		mode = bridgeForPod
+	}
+	fmt.Fprintf(out, "Mode:     %s\n", bridgeModeText(mode))
 	fmt.Fprintf(out, "Pod:      %s\n", s.Pod)
 	fmt.Fprintf(out, "State:    %s\n", s.stateText())
 	fmt.Fprintf(out, "Network:  %s\n", valueOrDash(s.SSID))
@@ -154,6 +172,9 @@ func (s podBridgeStatus) print(out io.Writer) {
 		fmt.Fprintf(out, "Next:     %s\n", s.Next)
 	} else {
 		fmt.Fprintln(out, "\nAnother network: benchpod set-wifi --ssid <network>")
+		if s.BridgeMode != "" {
+			fmt.Fprintln(out, "Another mode:    benchpod wifi-bridge mode pod|generic")
+		}
 	}
 }
 
@@ -166,7 +187,7 @@ func noPodBridge(where string, st wifiState, sub string) error {
 	return fmt.Errorf("no Wi-Fi bridge managed by the pod at %s answers. Either:\n"+
 		"  - it is not connected, or has no power: check its cable to the pod's Ethernet port and its power,\n"+
 		"    wait 20 seconds, then run benchpod wifi-bridge status again\n"+
-		"  - it is standalone (set up by phone), which the pod cannot see: benchpod discover lists it,\n"+
+		"  - it is a generic (standalone) bridge that this pod is not paired with, so the pod cannot see it: benchpod discover lists it,\n"+
 		"    then run benchpod wifi-bridge %s NAME", where, sub)
 }
 

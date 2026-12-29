@@ -52,13 +52,15 @@ func resolveBridge(ctx context.Context, target string) (string, string, error) {
 }
 
 func newBridgeCmd(g *globalFlags) *cobra.Command {
-	root := &cobra.Command{Use: "wifi-bridge", Short: "Show, restart, reset, pair and update an Ethernet to Wi-Fi bridge",
+	root := &cobra.Command{Use: "wifi-bridge", Short: "Show, switch, restart, reset, pair and update an Ethernet to Wi-Fi bridge",
 		Long: "A Wi-Fi bridge works in one of two modes.\n\n" +
-			"Managed by a pod: it sits on the pod's Ethernet port and carries only that pod's traffic.\n" +
-			"status, restart and reset without NAME work on it, through the pod on USB or the one that\n" +
-			"--connection names. To change its network, use `benchpod set-wifi`.\n\n" +
-			"Standalone: it was set up by phone and serves every device on its Ethernet port. Give its\n" +
-			"NAME from `benchpod discover`, and pair this computer with it first."}
+			"BenchPod: it sits on the pod's Ethernet port and carries only that pod's traffic.\n" +
+			"status, mode, restart and reset without NAME work on it, through the pod on USB or the one\n" +
+			"that --connection names. To change its network, use `benchpod set-wifi`.\n\n" +
+			"Generic (standalone): it serves every device on its Ethernet port. Give its NAME from\n" +
+			"`benchpod discover`, and pair this computer with it first. A pod that is paired with it can\n" +
+			"still manage it, as above.\n\n" +
+			"`benchpod wifi-bridge mode` changes the mode."}
 	for _, op := range []struct {
 		use, short string
 		timeout    time.Duration
@@ -142,7 +144,7 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 				return withPairHint(name, err)
 			}
 			if asJSON {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(standaloneStatus{bridgeModeStandalone, s})
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(standaloneStatus{bridgeModeStandalone, bridgeGeneric, s})
 			}
 			if s.Slot == "" { // an EMC test build: off the network, no slot to report
 				return nil
@@ -175,6 +177,6 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 		cmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON")
 		root.AddCommand(cmd)
 	}
-	root.AddCommand(newBridgeRestartCmd(g), newBridgeResetCmd(g))
+	root.AddCommand(newBridgeModeCmd(g), newBridgeRestartCmd(g), newBridgeResetCmd(g))
 	return root
 }

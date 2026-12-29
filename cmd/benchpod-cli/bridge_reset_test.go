@@ -33,6 +33,7 @@ type fakeBridgeAPI struct {
 	resets   int
 	profiles []string    // this bridge's
 	other    string      // another bridge's
+	modes    chan string // what POST /v1/mode/ got; nil: firmware without it
 	forbid   atomic.Bool // the bridge does not know this computer
 }
 
@@ -57,6 +58,14 @@ func startBridgeAPI(t *testing.T, status string, reset http.HandlerFunc) *fakeBr
 			reset(w, r)
 		})
 	}
+	mux.HandleFunc("POST /v1/mode/{mode}", func(w http.ResponseWriter, r *http.Request) {
+		if f.modes == nil {
+			http.NotFound(w, r)
+			return
+		}
+		f.modes <- r.PathValue("mode")
+		io.WriteString(w, "switching")
+	})
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f.forbid.Load() {
 			w.WriteHeader(http.StatusForbidden)

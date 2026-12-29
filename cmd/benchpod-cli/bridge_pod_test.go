@@ -68,7 +68,7 @@ func TestPodBridgeStatus(t *testing.T) {
 		want []string
 	}{
 		{"connected", podWifi("connected", map[string]any{"rssi_dbm": -52, "channel": 6}),
-			[]string{"managed by this pod", "State:    connected", "lab", "-52 dBm, channel 6", "24:0a:c4:00:00:03", "firmware 0.1.9, genuine", "set-wifi"}},
+			[]string{"BenchPod, carries only", "State:    connected", "lab", "-52 dBm, channel 6", "24:0a:c4:00:00:03", "firmware 0.1.9, genuine", "set-wifi"}},
 		{"no network", podWifi("unconfigured", nil), []string{"no network set", "Signal:   -", "Next:     benchpod set-wifi"}},
 		{"wrong password", podWifi("auth-failed", nil), []string{"wrong password", "Next:     benchpod set-wifi"}},
 		{"out of reach", podWifi("no-ap", nil), []string{"does not see", "scan-wifi"}},
@@ -76,12 +76,17 @@ func TestPodBridgeStatus(t *testing.T) {
 		{"new state", podWifi("dozing", nil), []string{"State:    dozing"}},
 		{"another pod's", podWifi("connected", map[string]any{"paired": false, "genuine": false, "problem": paired2}),
 			[]string{"not confirmed as genuine", "Problem:  " + paired2, "Next:     press PAIR"}},
+		{"another pod's, 0.1.10", podWifi("connected", map[string]any{"paired": false, "genuine": false,
+			"problem": "the bridge is paired with another pod: hold PAIR there for 10 s"}),
+			[]string{"Next:     hold PAIR on the bridge for 10 seconds"}},
 		{"no certificate", podWifi("unconfigured", map[string]any{"genuine": false, "problem": noCert}), []string{noCert, "contact EmbeddedCI"}},
 		{"forged", podWifi("unconfigured", map[string]any{"genuine": false, "problem": "the Wi-Fi bridge's identity check failed: not a genuine BenchPod bridge"}),
 			[]string{"do not use this bridge"}},
 		{"checking", podWifi("connected", map[string]any{"genuine": false, "problem": "checking the Wi-Fi bridge's identity"}), []string{"wait a few seconds"}},
 		{"other problem", podWifi("connected", map[string]any{"problem": "the bridge sent a bad public key"}), []string{"wifi-bridge restart"}},
 		{"not paired yet", podWifi("unconfigured", map[string]any{"paired": false}), []string{"pairs with it by itself"}},
+		{"generic", podWifi("connected", map[string]any{"mode": "generic"}), []string{"Generic, serves every device", "wifi-bridge mode"}},
+		{"phone setup", podWifi("unconfigured", map[string]any{"mode": "pod", "setup": true}), []string{"BenchPod, carries", "phone setup is open", "QR code"}},
 		{"EMC build", podWifi("unconfigured", map[string]any{"fw": "0.1.9-emc"}), []string{"EMC test build", "hold PAIR"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,12 +193,12 @@ func TestStandaloneBridgeStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, out, "Mode: standalone", testBridge+"  0.1.9", "slot=ota_0", "ethernet=true")
+	wantAll(t, out, "Mode: Generic (standalone)", testBridge+"  0.1.9", "slot=ota_0", "ethernet=true")
 	out, err = bridgeCmd(t, &globalFlags{}, "status", testBridge, "--json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, out, `"mode":"standalone"`, `"version":"0.1.9"`, `"ethernet":true`)
+	wantAll(t, out, `"mode":"standalone"`, `"bridge_mode":"generic"`, `"version":"0.1.9"`, `"ethernet":true`)
 }
 
 func TestBridgeUpdateMissingFile(t *testing.T) {
