@@ -35,10 +35,15 @@ type wifiState struct {
 	Via        string `json:"via"` // "wifi-bridge" when a Wi-Fi bridge on the Ethernet port carries Wi-Fi
 	RSSI       *int   `json:"rssi_dbm"`
 	Bridge     *struct {
-		Paired  bool    `json:"paired"`
-		Problem *string `json:"problem"`
-		RSSI    *int    `json:"rssi_dbm"`
+		MAC      string  `json:"mac"`
+		Firmware string  `json:"fw"`
+		Paired   bool    `json:"paired"`
+		Genuine  bool    `json:"genuine"`
+		Problem  *string `json:"problem"`
+		RSSI     *int    `json:"rssi_dbm"`
+		Channel  *int    `json:"channel"`
 	} `json:"bridge"`
+	BridgeIgnored bool `json:"bridge_ignored"` // a bridge is there, but built-in Wi-Fi is configured
 }
 
 func (s wifiState) viaBridge() bool { return s.Via == "wifi-bridge" }

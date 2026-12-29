@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,11 +15,18 @@ import (
 // ErrResetUnsupported means that the bridge's firmware has no reset over the network.
 var ErrResetUnsupported = errors.New("this bridge firmware cannot be reset over the network")
 
+// ErrNotPaired means that the bridge does not know this computer's certificate.
+var ErrNotPaired = errors.New("the bridge does not know this computer")
+
 // httpError is an answer of the bridge other than 200.
 type httpError struct {
 	code   int
 	status string
 	body   []byte
+}
+
+func (e *httpError) Is(target error) bool {
+	return target == ErrNotPaired && e.code == http.StatusForbidden && bytes.Contains(e.body, []byte("Not paired"))
 }
 
 func (e *httpError) Error() string { return fmt.Sprintf("bridge %s: %q", e.status, e.body) }

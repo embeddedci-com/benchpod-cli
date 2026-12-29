@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,8 +31,9 @@ const testBridge = "benchpod-bridge-abcdef"
 type fakeBridgeAPI struct {
 	mu       sync.Mutex
 	resets   int
-	profiles []string // this bridge's
-	other    string   // another bridge's
+	profiles []string    // this bridge's
+	other    string      // another bridge's
+	forbid   atomic.Bool // the bridge does not know this computer
 }
 
 func startBridgeAPI(t *testing.T, status string, reset http.HandlerFunc) *fakeBridgeAPI {
@@ -55,7 +57,14 @@ func startBridgeAPI(t *testing.T, status string, reset http.HandlerFunc) *fakeBr
 			reset(w, r)
 		})
 	}
-	srv := httptest.NewUnstartedServer(mux)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.forbid.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, "Not paired")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
