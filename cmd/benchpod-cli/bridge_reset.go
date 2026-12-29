@@ -85,12 +85,12 @@ func resetStandaloneBridge(parent context.Context, g *globalFlags, target string
 	}
 	c, err := bridge.New(ip, name)
 	if err != nil {
-		return "", err
+		return "", withPairHint(name, err)
 	}
 	defer c.Close()
 	st, err := c.Status(ctx)
 	if err != nil {
-		return "", err
+		return "", withPairHint(name, err)
 	}
 	tooOld := fmt.Errorf("%s runs bridge firmware %s, which cannot be reset this way (0.1.9 or later can). "+
 		"Update it first: benchpod wifi-bridge update %s", name, st.Version, name)
@@ -139,8 +139,7 @@ func resetPodBridge(parent context.Context, g *globalFlags, ask func(string) err
 		return "", podBridgeError(err)
 	}
 	if st.Bridge == nil {
-		return "", fmt.Errorf("the pod at %s sees no Wi-Fi bridge on its Ethernet port. "+
-			"For a standalone bridge, give its name: benchpod wifi-bridge reset NAME (benchpod discover lists it)", t.where())
+		return "", noPodBridge(t.where(), st, "reset")
 	}
 	if err := ask(fmt.Sprintf("This erases on the Wi-Fi bridge of the pod at %s:\n"+
 		"  - its Wi-Fi network and password (a pod that is reached through the bridge goes offline)\n"+
@@ -155,7 +154,7 @@ func resetPodBridge(parent context.Context, g *globalFlags, ask func(string) err
 			return "", podBridgeError(err)
 		}
 		return "", fmt.Errorf("no answer from the pod, so the bridge may or may not have been reset "+
-			"(check with benchpod show-network --connection usb): %w", err)
+			"(check with benchpod wifi-bridge status --connection usb): %w", err)
 	}
 	return "Reset the pod's Wi-Fi bridge. It restarts now, and the pod pairs with it again by itself.\n\n" +
 		"Next: benchpod set-wifi --ssid <network> --connection usb\n" +
