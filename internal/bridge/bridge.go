@@ -32,6 +32,10 @@ type Status struct {
 	Pending  bool   `json:"pending"`
 	Ethernet bool   `json:"ethernet"`
 	Reset    bool   `json:"reset,omitempty"` // the firmware takes a reset (0.1.9 or later)
+	// Firmware 0.1.10 or later:
+	Mode      string `json:"mode,omitempty"`      // "generic": a pod's bridge has no such API
+	Undecided bool   `json:"undecided,omitempty"` // the first cable may still make it a pod's
+	Pod       bool   `json:"pod,omitempty"`       // a pod is paired with it too
 }
 type Client struct {
 	profile []byte

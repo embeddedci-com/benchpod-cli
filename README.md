@@ -27,7 +27,7 @@ benchpod wifi-bridge reset benchpod-bridge-abcdef   # for a pod or another netwo
 ```
 
 For a bridge that a pod manages, leave the name out: `status`, `restart` and `reset` then go through
-the pod on USB, or the one that `--connection` names. `benchpod set-wifi` changes its network.
+the pod on USB, or the one that `--connection` names. `benchpod set-wifi` changes its network, and `benchpod wifi-bridge mode generic` lets it serve other devices too.
 
 ## Breaking changes in 0.10
 
@@ -2875,10 +2875,11 @@ prints the pod's `net-reset` lines.
 
 A bridge works in one of two modes:
 
-- **Managed by a pod**: on the pod's Ethernet port, carrying only that pod's traffic. It has no address
-  of its own. `status`, `restart` and `reset` without NAME work on it, through the pod on USB or the one
+- **BenchPod**: on the pod's Ethernet port, carrying only that pod's traffic. It has no address
+  of its own. `status`, `mode`, `restart` and `reset` without NAME work on it, through the pod on USB or the one
   that `--connection` names. Change its network with `benchpod set-wifi`.
-- **Standalone**: set up by phone, serving every device on its Ethernet port. The CLI manages it over
+- **Generic** (standalone): serving every device on its Ethernet port. A pod that is paired with it can still
+  manage it, as above. Without a pod, the CLI manages it over
   mutual TLS. Give the mDNS name shown by `benchpod discover` or a private IPv4 address, and use the same
   identifier for each command. Names follow DHCP address changes. `pair` with it first.
 
@@ -2903,7 +2904,7 @@ benchpod wifi-bridge status --connection usb
 ```
 
 ```text
-Mode:     managed by this pod, carries only its traffic
+Mode:     BenchPod, carries only its pod's traffic
 Pod:      10.237.4.1:8080
 State:    connected
 Network:  lab
@@ -2912,13 +2913,39 @@ Bridge:   24:0a:c4:00:00:03, firmware 0.1.9, genuine
 ```
 
 With NAME: the mode, firmware, slot, Ethernet and confirmation state of a standalone bridge.
-In `--json`, `mode` is `pod` or `standalone`. When the pod uses no bridge, `--json` succeeds and prints
+In `--json`, `mode` says how the bridge is managed: `pod` (through the pod) or `standalone` (with NAME).
+`bridge_mode` is the bridge's own mode, `pod` or `generic`; it is left out when the firmware is too old to
+say it. `"setup":true` is there while phone setup is open. When the pod uses no bridge, `--json` succeeds and prints
 `{"mode":"none","pod":"...","state":"absent"}`: `state` is the pod's own Wi-Fi state, `"builtin":true`
 is added on a pod with built-in Wi-Fi, and `"bridge_ignored":true` when a bridge is there but built-in
 Wi-Fi is set up.
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `--json` | off | Print JSON. |
+
+### `benchpod wifi-bridge mode`
+
+Show what a bridge is for, or change it. The bridge keeps its Wi-Fi network, identity and pairing, and restarts.
+
+```sh
+benchpod wifi-bridge mode                                  # show the mode of the pod's bridge
+benchpod wifi-bridge mode generic                          # every device on its Ethernet port
+benchpod wifi-bridge mode pod                              # only this pod's traffic
+benchpod wifi-bridge mode benchpod-bridge-abcdef pod       # a standalone bridge: look for a pod
+```
+
+Without NAME it goes through the pod on USB, or the one that `--connection` names (pod firmware 4.2.9 and bridge
+firmware 0.1.10 or later). In `pod` mode the other devices on the same switch lose their network, so
+the command asks first. With NAME, a bridge that goes to `pod` leaves the network. When no pod answers on its
+Ethernet port within a minute, it comes back as a generic bridge.
+
+`--json` prints `{"bridge_mode":"generic"}`, and for a change also `changed` and `confirmed` (`false`: the answer got
+lost with the connection, which goes through the bridge).
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--yes` | off | Skip the confirmation prompt. |
 | `--json` | off | Print JSON. |
 
 ### `benchpod wifi-bridge restart`

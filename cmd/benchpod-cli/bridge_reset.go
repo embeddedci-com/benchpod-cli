@@ -41,7 +41,7 @@ func newBridgeResetCmd(g *globalFlags) *cobra.Command {
 				if yes {
 					return nil
 				}
-				return confirmBridgeReset(what, cmd.InOrStdin(), cmd.ErrOrStderr())
+				return confirmBridge(what, "Reset the bridge?", cmd.InOrStdin(), cmd.ErrOrStderr())
 			}
 			var next string
 			var err error
@@ -65,9 +65,9 @@ func newBridgeResetCmd(g *globalFlags) *cobra.Command {
 	return cmd
 }
 
-func confirmBridgeReset(what string, in io.Reader, out io.Writer) error {
+func confirmBridge(what, question string, in io.Reader, out io.Writer) error {
 	fmt.Fprintln(out, what)
-	fmt.Fprint(out, "Reset the bridge? [y/N] ")
+	fmt.Fprint(out, question+" [y/N] ")
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 		return errors.New("cancelled, nothing changed")

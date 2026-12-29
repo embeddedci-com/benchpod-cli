@@ -42,6 +42,8 @@ type wifiState struct {
 		Problem  *string `json:"problem"`
 		RSSI     *int    `json:"rssi_dbm"`
 		Channel  *int    `json:"channel"`
+		Mode     string  `json:"mode"`  // "pod" or "generic", "" from older firmware
+		Setup    bool    `json:"setup"` // phone setup is open
 	} `json:"bridge"`
 	BridgeIgnored bool `json:"bridge_ignored"` // a bridge is there, but built-in Wi-Fi is configured
 }
