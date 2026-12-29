@@ -554,13 +554,13 @@ func (c *Client) PutDeviceWiring(ctx context.Context, accessToken, deviceID stri
 	return c.doAuthedJSON(ctx, http.MethodPut, path, accessToken, wiring, nil)
 }
 
-// SetDeviceWiringLaMV stores the LA I/O voltage (la_mv: 1800 or 3300) in the pod's wiring profile,
+// SetDeviceWiringLaMV stores the LA I/O voltage (la_mv: 1800, 3300, or 5000 on a digital v4) in the pod's wiring profile,
 // keeping every other field: it reads the stored map, changes la_mv and writes the map back. The
 // server then applies it on every connect. changed is false (and nothing is written) when the
 // profile already has that voltage.
 func (c *Client) SetDeviceWiringLaMV(ctx context.Context, accessToken, deviceID string, mv int) (changed bool, err error) {
-	if mv != 1800 && mv != 3300 {
-		return false, fmt.Errorf("serverapi: la_mv must be 1800 or 3300, got %d", mv)
+	if mv != 1800 && mv != 3300 && mv != 5000 {
+		return false, fmt.Errorf("serverapi: la_mv must be 1800, 3300 or 5000, got %d", mv)
 	}
 	wiring, err := c.GetDeviceWiring(ctx, accessToken, deviceID)
 	if err != nil {

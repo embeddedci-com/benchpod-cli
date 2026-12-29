@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -475,7 +476,7 @@ func printReport(in reportInput) {
 		default:
 			w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 			for _, p := range in.serialPods {
-				fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", p.Device, describeBoard(p), describePodIP(p),
+				fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\n", p.Device, usbPodName(p), describeBoard(p), describePodIP(p),
 					describeSerialRegistration(p))
 			}
 			_ = w.Flush()
@@ -529,6 +530,10 @@ func printVerdict(out *os.File, in reportInput) {
 		fmt.Fprintln(out, "Things to try:")
 		if in.opts.usb {
 			fmt.Fprintln(out, "  • Check the pod is powered and that the USB cable carries data (many are charge-only).")
+			if runtime.GOOS == "linux" && len(in.skipped) > 0 {
+				fmt.Fprintln(out, "  • Your user may not be allowed to open the pod's USB console. Join the dialout group (uucp on")
+				fmt.Fprintln(out, "    Arch) and sign in again: `sudo usermod -aG dialout $USER`.")
+			}
 			fmt.Fprintln(out, "  • A pod with no firmware never opens a console or advertises itself. Flash the")
 			fmt.Fprintln(out, "    latest release over USB DFU with `benchpod flash-self`.")
 		}
@@ -549,8 +554,8 @@ func printVerdict(out *os.File, in reportInput) {
 	for _, p := range in.serialPods {
 		if !p.Addressed() {
 			fmt.Fprintf(out, "\n%s has no network address yet. Plug in Ethernet (it takes a DHCP lease on\n"+
-				"its own), or join Wi-Fi with `benchpod set-wifi --ssid <ssid>`. Tests and\n"+
-				"`benchpod register` both need the pod on the network.\n", p.Device)
+				"its own), or join Wi-Fi with `benchpod set-wifi --ssid <ssid>`. On this computer it\n"+
+				"works over the cable as it is: `--connection %s`.\n", p.Device, usbConnectionFor(p, len(in.serialPods)))
 		}
 	}
 	for _, p := range in.netPods {
@@ -775,6 +780,23 @@ func describeSerialMACs(p serialconsole.SerialPod) string {
 		return ""
 	}
 	return "MAC " + strings.Join(parts, ", ")
+}
+
+// usbPodName is the pod's name ("benchpod-a1b2c3"), "-" on firmware that prints no identity.
+func usbPodName(p serialconsole.SerialPod) string {
+	if p.ShortID == "" {
+		return "-"
+	}
+	return "benchpod-" + p.ShortID
+}
+
+// usbConnectionFor is the --connection that picks this USB pod: `usb`, or `usb:<name>` when
+// several are plugged in.
+func usbConnectionFor(p serialconsole.SerialPod, pods int) string {
+	if pods > 1 && p.ShortID != "" {
+		return "usb:benchpod-" + p.ShortID
+	}
+	return "usb"
 }
 
 func describePodIP(p serialconsole.SerialPod) string {

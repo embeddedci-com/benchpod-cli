@@ -1348,11 +1348,13 @@ one that is already done:
 3. **Board I/O voltage**: 1.8 V or 3.3 V, or 5 V on a digital v4 pod, the DUT's logic
    level (like `la voltage`).
    One already set is kept unless `--la-voltage` is given. The pod forgets it on a
-   restart, so when this machine is signed in and the pod is registered to that
-   account, setup also saves it (`la_mv`) to the pod's wiring profile on
-   embeddedci.com, keeping every other field. The server applies it on every connect
-   and the web app's setup checklist ticks "I/O voltage". A voltage already on the pod
-   but missing from the profile is saved too. If the save fails, setup warns and goes on.
+   restart, so setup also saves it (`la_mv`) to the pod's active wiring profile, keeping
+   every other field: through embeddedci.com when this machine is signed in and the pod
+   is on that account, else on the pod itself, which needs no account. A new pod with no
+   profile gets one named `default`, made active. A pod that has profiles but none active
+   is left as it is: pick one with `benchpod wiring default <name>`. A voltage already on
+   the pod but missing from the profile is saved too. If the save fails, setup warns and
+   goes on.
 4. **embeddedci.com**: an unregistered pod is registered to your account, signing in
    first (`login`) when there is no session, and its new wiring profile gets the I/O
    voltage. A pod registered to your account is named; one registered to another
@@ -1430,7 +1432,8 @@ is level 1) marks a pod this CLI does not drive: `needs firmware update` for fir
 (update it with `benchpod flash-self`), `needs a newer CLI` for a pod above level 2. See
 [Firmware and CLI levels](#firmware-and-cli-levels).
 
-Each pod on USB also gets a `MAC` line: its Ethernet MAC and, on firmware after 3.10.7 with
+A pod on USB is listed with its name (`benchpod-a1b2c3`), which `--connection usb:<name>` takes when
+several are plugged in. It also gets a `MAC` line: its Ethernet MAC and, on firmware after 3.10.7 with
 Wi-Fi, the MAC it uses on Wi-Fi (`not known yet` until a `benchpod scan-wifi` or a join). Give
 them to your network admin when the network hands out addresses only to registered devices.
 

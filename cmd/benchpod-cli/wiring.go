@@ -153,6 +153,47 @@ func upgradeProfile(p map[string]any) (map[string]any, bool, error) {
 	return out, true, nil
 }
 
+// saveLaMVOnPod stores the I/O voltage in the pod's active profile, keeping every other field. A pod
+// with no profile at all gets one named "default", made active. A pod that has profiles but none
+// active is left alone: which one matches the board is the user's call.
+func saveLaMVOnPod(ctx context.Context, c podCommander, mv int) (changed bool, err error) {
+	l, err := wiringList(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	if l.Default == nil {
+		if len(l.Profiles) > 0 {
+			return false, fmt.Errorf("the pod has wiring profiles but none is active: pick one with `benchpod wiring default <name>`")
+		}
+		zero := 0
+		body, _ := json.Marshal(map[string]any{"version": 2, "la_mv": mv})
+		if _, err := wiringPut(ctx, c, "default", body, &zero); err != nil {
+			return false, err
+		}
+		_, err = c.Command(ctx, map[string]any{"cmd": "wiring_default", "name": "default"})
+		return err == nil, err
+	}
+	raw, rev, err := wiringGet(ctx, c, *l.Default)
+	if err != nil {
+		return false, err
+	}
+	var p map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &p); err != nil || p == nil {
+		return false, fmt.Errorf("profile %s on the pod is not a JSON object", *l.Default)
+	}
+	var cur int
+	if json.Unmarshal(p["la_mv"], &cur) == nil && cur == mv {
+		return false, nil
+	}
+	p["la_mv"] = json.RawMessage(fmt.Sprint(mv))
+	body, err := json.Marshal(p)
+	if err != nil {
+		return false, err
+	}
+	_, err = wiringPut(ctx, c, *l.Default, body, &rev)
+	return err == nil, err
+}
+
 func readProfileFile(path string) (map[string]any, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

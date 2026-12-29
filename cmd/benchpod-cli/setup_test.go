@@ -27,10 +27,13 @@ type fakeSetupEnv struct {
 	afterReg  cloudState // cloud state after register
 	profileMV int        // la_mv in the stored wiring profile, 0 = none
 	saveErr   error      // what saveLaMV fails with
-	latest    string     // latest firmware release, "" = unknown
-	regErr    error      // what register returns after registering
-	pairMsg   string     // what pair prints
-	pairErr   error      // what pair fails with
+
+	podProfileMV int    // la_mv in the profile on the pod itself
+	podSaveErr   error  // what saveLaMVOnPod fails with
+	latest       string // latest firmware release, "" = unknown
+	regErr       error  // what register returns after registering
+	pairMsg      string // what pair prints
+	pairErr      error  // what pair fails with
 
 	calls      []string
 	wifiSSID   string
@@ -69,6 +72,15 @@ func (f *fakeSetupEnv) laVoltage(target string, mv int) (int, bool, error) {
 		f.setMV, f.laMV = mv, mv
 	}
 	return f.laMV, f.has5V, nil
+}
+func (f *fakeSetupEnv) saveLaMVOnPod(target string, mv int) (bool, error) {
+	f.calls = append(f.calls, "save-on-pod")
+	if f.podSaveErr != nil {
+		return false, f.podSaveErr
+	}
+	changed := f.podProfileMV != mv
+	f.podProfileMV = mv
+	return changed, nil
 }
 func (f *fakeSetupEnv) saveLaMV(id string, mv int) (bool, error) {
 	f.calls = append(f.calls, "save-profile")
@@ -359,18 +371,20 @@ func TestSetupProfileSaveFailureOnlyWarns(t *testing.T) {
 	env := &fakeSetupEnv{
 		pods: []setupPod{{addr: "10.0.0.5:8080", cloud: registeredMine}}, cloud: registeredMine,
 		who: "you@example.com", account: map[string]string{"dev-1": "bench-01"}, saveErr: errors.New("PUT: 400 invalid wiring"),
+		podSaveErr: errors.New("BP0016: the bus is busy"),
 	}
 	out, err := runSetupWith(t, env, "", setupOpts{laVoltageMV: 3300, yes: true})
 	if err != nil {
 		t.Fatalf("setup failed on a profile save error: %v", err)
 	}
 	if env.setMV != 3300 || !env.did("save") || !strings.Contains(out, "Set to 3.3 V on the pod.\n") ||
-		!strings.Contains(out, "Warning: could not save it to the pod's wiring profile on embeddedci.com: PUT: 400 invalid wiring") {
+		!strings.Contains(out, "Warning: could not save it to the pod's wiring profile: BP0016: the bus is busy") {
 		t.Fatalf("calls %v\n%s", env.calls, out)
 	}
 }
 
-func TestSetupSkipsTheProfileWhenNotOnTheAccount(t *testing.T) {
+// Without access to the pod's profile on embeddedci.com, setup saves the voltage on the pod itself.
+func TestSetupSavesTheVoltageOnThePodWhenNotOnTheAccount(t *testing.T) {
 	cases := map[string]*fakeSetupEnv{
 		"not signed in": {pods: []setupPod{{addr: "a:8080", cloud: registeredMine}}, cloud: registeredMine,
 			account: map[string]string{"dev-1": "x"}},
@@ -384,7 +398,7 @@ func TestSetupSkipsTheProfileWhenNotOnTheAccount(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if env.did("save-profile") || !strings.Contains(out, "Set to 3.3 V on the pod.\n") {
+		if env.did("save-profile") || env.podProfileMV != 3300 || !strings.Contains(out, "Set to 3.3 V on the pod and saved to its wiring profile.\n") {
 			t.Errorf("%s: calls %v\n%s", name, env.calls, out)
 		}
 	}
@@ -606,7 +620,7 @@ func TestSetupOffers5VOnlyOnDigitalV4(t *testing.T) {
 	pod := []setupPod{{addr: "10.0.0.5:8080"}}
 	env := &fakeSetupEnv{pods: pod, has5V: true}
 	out, err := runSetupWith(t, env, "3\n", setupOpts{noRegister: true})
-	if err != nil || env.setMV != 5000 || !strings.Contains(out, "3) 5 V") || !strings.Contains(out, "Set to 5 V on the pod.") {
+	if err != nil || env.setMV != 5000 || !strings.Contains(out, "3) 5 V") || !strings.Contains(out, "Set to 5 V on the pod and saved to its wiring profile.") {
 		t.Fatalf("err %v set %d\n%s", err, env.setMV, out)
 	}
 	env = &fakeSetupEnv{pods: pod, has5V: true}

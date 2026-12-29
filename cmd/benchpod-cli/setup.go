@@ -136,7 +136,10 @@ type setupEnv interface {
 	readPassword() (string, error)
 	// laVoltage reads (mv 0) or sets the I/O voltage; has5V says the pod can do 5 V I/O (digital v4).
 	laVoltage(target string, mv int) (got int, has5V bool, err error)
+	// saveLaMV stores the I/O voltage in the pod's active wiring profile through embeddedci.com;
+	// saveLaMVOnPod does it on the pod itself at target, and starts a profile when it has none.
 	saveLaMV(deviceID string, mv int) (changed bool, err error)
+	saveLaMVOnPod(target string, mv int) (changed bool, err error)
 	cloudStatus(addr string) cloudState
 	signedIn() string
 	login() error
@@ -473,13 +476,10 @@ func setupLAVoltage(env setupEnv, ui *setupUI, o setupOpts, target, profileDevic
 			return 0, err
 		}
 		if cur != 0 {
-			var saveErr error
 			done := fmt.Sprintf("     Done: already %s.", formatMV(cur))
-			if profileDevice != "" {
-				var changed bool
-				if changed, saveErr = env.saveLaMV(profileDevice, cur); saveErr == nil && changed {
-					done = fmt.Sprintf("     Done: already %s on the pod. Saved it to its wiring profile on embeddedci.com.", formatMV(cur))
-				}
+			where, changed, saveErr := saveSetupLaMV(env, profileDevice, target, cur)
+			if saveErr == nil && changed {
+				done = fmt.Sprintf("     Done: already %s on the pod. Saved it to its wiring profile%s.", formatMV(cur), where)
 			}
 			fmt.Fprintln(out, done)
 			if saveErr != nil {
@@ -509,27 +509,36 @@ func setupLAVoltage(env setupEnv, ui *setupUI, o setupOpts, target, profileDevic
 	if err != nil {
 		return 0, err
 	}
-	if profileDevice == "" {
-		fmt.Fprintf(out, "     Set to %s on the pod.\n", formatMV(got))
-		return got, nil
-	}
-	changed, err := env.saveLaMV(profileDevice, got)
+	where, changed, err := saveSetupLaMV(env, profileDevice, target, got)
 	switch {
 	case err != nil:
 		fmt.Fprintf(out, "     Set to %s on the pod.\n", formatMV(got))
 		warnProfileSave(out, got, err)
 	case changed:
-		fmt.Fprintf(out, "     Set to %s on the pod and saved to its wiring profile on embeddedci.com.\n", formatMV(got))
+		fmt.Fprintf(out, "     Set to %s on the pod and saved to its wiring profile%s.\n", formatMV(got), where)
 	default:
-		fmt.Fprintf(out, "     Set to %s on the pod; its wiring profile on embeddedci.com already has it.\n", formatMV(got))
+		fmt.Fprintf(out, "     Set to %s on the pod; its wiring profile%s already has it.\n", formatMV(got), where)
 	}
 	return got, nil
 }
 
+// saveSetupLaMV keeps the I/O voltage in the pod's wiring profile, so it survives a restart: through
+// embeddedci.com when the pod is on the signed-in account, else (no account, the pod offline there,
+// or no active profile yet, as on a new v4) on the pod itself. where completes "its wiring profile".
+func saveSetupLaMV(env setupEnv, profileDevice, target string, mv int) (where string, changed bool, err error) {
+	if profileDevice != "" {
+		if changed, err = env.saveLaMV(profileDevice, mv); err == nil {
+			return " on embeddedci.com", changed, nil
+		}
+	}
+	changed, err = env.saveLaMVOnPod(target, mv)
+	return "", changed, err
+}
+
 // warnProfileSave says the voltage is on the pod but not in its stored profile.
 func warnProfileSave(out io.Writer, mv int, err error) {
-	fmt.Fprintf(out, "     Warning: could not save it to the pod's wiring profile on embeddedci.com: %v\n", err)
-	fmt.Fprintf(out, "     The pod keeps %s until it restarts; set it on the web app's Wiring tab to keep it.\n", formatMV(mv))
+	fmt.Fprintf(out, "     Warning: could not save it to the pod's wiring profile: %v\n", err)
+	fmt.Fprintf(out, "     The pod keeps %s until it restarts; set it in the web app's Pins pane, or with `benchpod wiring`, to keep it.\n", formatMV(mv))
 }
 
 // setupCloud registers an unregistered pod (unless --no-register) and says whose account a
@@ -594,10 +603,10 @@ func setupCloud(env setupEnv, ui *setupUI, o setupOpts, p setupPod, mv int) (str
 		id := strings.TrimSpace(c.DeviceID)
 		if name, ok := env.accountDevices()[id]; ok {
 			if mv != 0 {
-				if _, err := env.saveLaMV(id, mv); err != nil {
+				if where, _, err := saveSetupLaMV(env, id, p.addr, mv); err != nil {
 					warnProfileSave(out, mv, err)
 				} else {
-					fmt.Fprintf(out, "     Saved the I/O voltage (%s) to its wiring profile on embeddedci.com.\n", formatMV(mv))
+					fmt.Fprintf(out, "     Saved the I/O voltage (%s) to its wiring profile%s.\n", formatMV(mv), where)
 				}
 			}
 			return name, nil
@@ -832,6 +841,15 @@ func (e *realSetupEnv) register(addr string) error {
 
 func (e *realSetupEnv) saveLaMV(deviceID string, mv int) (bool, error) {
 	return saveLaMVToProfile(deviceID, mv)
+}
+
+func (e *realSetupEnv) saveLaMVOnPod(target string, mv int) (bool, error) {
+	ctx, cancel, t, err := e.with(target).podClient("setup", wiringTimeout)
+	if err != nil {
+		return false, err
+	}
+	defer cancel()
+	return saveLaMVOnPod(ctx, t.client, mv)
 }
 
 func (e *realSetupEnv) save(target string) error { return runSetConnection(e.g, target) }
