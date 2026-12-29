@@ -1341,10 +1341,12 @@ one that is already done:
    none or more than one.
 2. **Network**: a pod with no address gets one. Choose Ethernet (setup waits up to
    two minutes for its DHCP lease) or Wi-Fi (SSID and password, like `set-wifi`).
-   A pod this computer reaches over its USB network link (firmware 3.9.0+) already
-   works from here, so setup goes on and says how to add Ethernet or Wi-Fi for other
-   machines and CI.
-3. **Board I/O voltage**: 1.8 V or 3.3 V, the DUT's logic level (like `la voltage`).
+   A pod this computer reaches only over its USB network link (firmware 3.9.0+) already
+   works from here: setup offers Ethernet, Wi-Fi or USB only. `--ssid` picks Wi-Fi, and
+   `--yes` without it USB only. The pod's built-in Wi-Fi turns its USB networking off;
+   a Wi-Fi bridge (BenchPod v4) leaves it on.
+3. **Board I/O voltage**: 1.8 V or 3.3 V, or 5 V on a digital v4 pod, the DUT's logic
+   level (like `la voltage`).
    One already set is kept unless `--la-voltage` is given. The pod forgets it on a
    restart, so when this machine is signed in and the pod is registered to that
    account, setup also saves it (`la_mv`) to the pod's wiring profile on
@@ -1393,8 +1395,8 @@ command (`benchpod flash-self --enter-dfu`); setup does not flash on its own.
 
 | Flag               | Default | Purpose                                                                 |
 |--------------------|---------|-------------------------------------------------------------------------|
-| `--la-voltage`     | (ask)   | Board I/O voltage to set: `1.8V` or `3.3V`. Without it, a voltage already set is kept and an unset one is asked for. |
-| `--ssid`           | (ask)   | Join this Wi-Fi network when the pod has no network address (instead of asking Ethernet or Wi-Fi). |
+| `--la-voltage`     | (ask)   | Board I/O voltage to set: `1.8V` or `3.3V`, or `5V` on a digital v4 pod. Without it, a voltage already set is kept and an unset one is asked for. |
+| `--ssid`           | (ask)   | Join this Wi-Fi network when the pod has no Ethernet or Wi-Fi address (instead of asking), also when it works over USB. |
 | `--password-stdin` | off     | Read the Wi-Fi password from the first line of stdin (with `--ssid`). Without it the password is prompted for. |
 | `--no-register`    | off     | Do not register the pod with embeddedci.com (it works over the LAN without an account). |
 | `--yes`            | off     | Never prompt: register without asking, and fail with a message naming the flag to pass when an answer is needed. |

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,8 +42,10 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 		Long: "Walk through the getting-started steps for a BenchPod, skipping what is already done:\n\n" +
 			"  1. Find the pod over USB and on the LAN (like `benchpod discover`).\n" +
 			"  2. Network: when the pod has no address, choose Ethernet (setup waits for its\n" +
-			"     DHCP lease) or Wi-Fi (SSID and password, like `benchpod set-wifi`).\n" +
-			"  3. Board I/O voltage: 1.8 V or 3.3 V, the DUT's logic level (like\n" +
+			"     DHCP lease) or Wi-Fi (SSID and password, like `benchpod set-wifi`). A pod this\n" +
+			"     computer reaches only over its USB network link gets the same choice, or stays\n" +
+			"     on USB only; --ssid picks Wi-Fi, and --yes without it USB only.\n" +
+			"  3. Board I/O voltage: 1.8 V or 3.3 V (5 V too on a digital v4 pod), the DUT's logic level (like\n" +
 			"     `benchpod la voltage`). Already set is kept unless --la-voltage is given.\n" +
 			"     The pod forgets it on a restart, so when you are signed in and the pod is\n" +
 			"     on your account, setup also saves it to the pod's wiring profile on\n" +
@@ -92,8 +95,8 @@ func newSetupCmd(g *globalFlags) *cobra.Command {
 	}
 	managed.flags(cmd, true)
 	f := cmd.Flags()
-	f.StringVar(&laVoltage, "la-voltage", "", "board I/O voltage to set: 1.8V or 3.3V (default: keep the current one, or ask)")
-	f.StringVar(&ssid, "ssid", "", "join this Wi-Fi network when the pod has no network address")
+	f.StringVar(&laVoltage, "la-voltage", "", "board I/O voltage to set: 1.8V or 3.3V, or 5V on a digital v4 pod (default: keep the current one, or ask)")
+	f.StringVar(&ssid, "ssid", "", "join this Wi-Fi network when the pod has no Ethernet or Wi-Fi address")
 	f.BoolVar(&passwordStdin, "password-stdin", false, "read the Wi-Fi password from the first line of stdin (with --ssid)")
 	f.BoolVar(&noRegister, "no-register", false, "do not register the pod with embeddedci.com")
 	f.BoolVar(&yes, "yes", false, "never prompt: register without asking, and fail with a message when an answer is needed")
@@ -123,10 +126,16 @@ type setupPod struct {
 // setupEnv is everything setup does to the pod, the account and the config; tests fake it.
 type setupEnv interface {
 	find() ([]setupPod, error)
-	waitForAddress(device string, wait time.Duration) (string, error)
-	setWifi(device, ssid, password string) (string, error)
+	// waitForAddress waits for the pod's Ethernet or Wi-Fi address; setWifi joins a network and
+	// returns that address, "" when it has none yet. target is the pod's USB console device or
+	// its address on its USB network link.
+	waitForAddress(target string, wait time.Duration) (string, error)
+	setWifi(target, ssid, password string) (string, error)
+	// answers says whether the pod's API answers at addr.
+	answers(addr string) bool
 	readPassword() (string, error)
-	laVoltage(target string, mv int) (int, error)
+	// laVoltage reads (mv 0) or sets the I/O voltage; has5V says the pod can do 5 V I/O (digital v4).
+	laVoltage(target string, mv int) (got int, has5V bool, err error)
 	saveLaMV(deviceID string, mv int) (changed bool, err error)
 	cloudStatus(addr string) cloudState
 	signedIn() string
@@ -256,30 +265,39 @@ func runSetup(env setupEnv, ui *setupUI, o setupOpts) error {
 
 	// 2. Network.
 	step(2, "Network")
-	switch {
-	case p.lanAddr != "":
-		fmt.Fprintf(out, "     Done: the pod is on the network at %s.\n", tcpclient.ShownAddr(p.lanAddr))
-	case p.addr != "" && isUSBLinkAddr(p.addr):
-		// Enough for this computer: the whole API runs over the USB cable. Other machines and CI
-		// need Ethernet or Wi-Fi, which setup does not force on a pod that already works.
-		fmt.Fprintf(out, "     Done: this computer reaches the pod over its USB network link (%s).\n", p.addr)
-		fmt.Fprintln(out, "     No Ethernet or Wi-Fi address was found. To use it from other machines or CI, plug in")
-		fmt.Fprintln(out, "     Ethernet (it takes a DHCP lease on its own) or join Wi-Fi with `benchpod set-wifi`.")
-	case p.addr != "":
-		fmt.Fprintf(out, "     Done: the pod is on the network at %s.\n", tcpclient.ShownAddr(p.addr))
-	default:
-		if p.device == "" {
+	onUSBLink := isUSBLinkAddr(p.addr)
+	if lan := p.lanAddr; lan != "" || (p.addr != "" && !onUSBLink) {
+		if lan == "" {
+			lan = p.addr
+		}
+		fmt.Fprintf(out, "     Done: the pod is on the network at %s.\n", tcpclient.ShownAddr(lan))
+		if o.ssid != "" {
+			fmt.Fprintf(out, "     --ssid %s was not used: the pod has an address already. To change its Wi-Fi: `benchpod set-wifi`.\n", o.ssid)
+		}
+	} else {
+		if p.device == "" && !onUSBLink {
 			return errors.New("the pod has no network address and is not on USB; connect it over USB and run setup again")
 		}
-		addr, err := setupNetwork(env, ui, o, p.device)
+		lan, err := setupNetwork(env, ui, o, p)
 		if err != nil {
 			return err
 		}
-		p.addr = addr
-		if !isUSBLinkAddr(addr) {
-			p.lanAddr = addr
+		if lan == "" { // USB only
+			fmt.Fprintf(out, "     Done: this computer reaches the pod over its USB network link (%s).\n", p.addr)
+			fmt.Fprintln(out, "     To use it from other machines or CI later, plug in Ethernet (it takes a DHCP lease on")
+			fmt.Fprintln(out, "     its own) or join Wi-Fi with `benchpod set-wifi`.")
+		} else {
+			fmt.Fprintf(out, "     The pod is on the network at %s.\n", tcpclient.ShownAddr(lan))
+			p.lanAddr = lan
+			// The USB link stays up with Ethernet and with a Wi-Fi bridge, and works also when this
+			// computer is on another network than the pod. Built-in Wi-Fi turns it off.
+			if !onUSBLink || !env.answers(p.addr) {
+				p.addr = lan
+			}
+			if isUSBLinkAddr(p.saveAs) {
+				p.saveAs = "" // step 5 saves the address the user just asked for
+			}
 		}
-		fmt.Fprintf(out, "     The pod is on the network at %s.\n", tcpclient.ShownAddr(p.addr))
 	}
 
 	// 3. Board I/O voltage.
@@ -342,11 +360,35 @@ func describeSetupPod(p setupPod) string {
 	return "a BenchPod: " + strings.Join(parts, ", ")
 }
 
-// setupNetwork gets a pod that is only on USB onto the network and returns its host:port.
-func setupNetwork(env setupEnv, ui *setupUI, o setupOpts, device string) (string, error) {
+// setupNetwork gets a pod that is only on USB onto the network and returns its Ethernet or Wi-Fi
+// host:port. It returns "" when the pod stays on USB only, which it can when this computer
+// reaches its USB network link (p.addr).
+func setupNetwork(env setupEnv, ui *setupUI, o setupOpts, p setupPod) (string, error) {
 	out := ui.out
+	target := p.device
+	if target == "" {
+		target = p.addr
+	}
 	useWifi := o.ssid != ""
-	if !useWifi {
+	switch {
+	case useWifi:
+	case p.addr != "": // the USB network link works: the whole API runs over the cable
+		if ui.yes {
+			return "", nil
+		}
+		i, err := ui.choose("     This computer reaches the pod over USB. Other machines and CI need it on the network. How should it connect?",
+			"pass --ssid <ssid> for Wi-Fi",
+			[]string{"Ethernet (plug in a cable; the pod takes a DHCP lease on its own)",
+				"Wi-Fi (built-in Wi-Fi turns the pod's USB networking off; a Wi-Fi bridge leaves it on)",
+				"USB only (this computer)"})
+		if err != nil {
+			return "", err
+		}
+		if i == 2 {
+			return "", nil
+		}
+		useWifi = i == 1
+	default:
 		i, err := ui.choose("     The pod has no network address yet. How should it connect?",
 			"the pod has no network address: plug in Ethernet and run setup again, or pass --ssid <ssid> (and --password-stdin) for Wi-Fi",
 			[]string{"Ethernet (plug in a cable; the pod takes a DHCP lease on its own)", "Wi-Fi"})
@@ -357,7 +399,7 @@ func setupNetwork(env setupEnv, ui *setupUI, o setupOpts, device string) (string
 	}
 	if !useWifi {
 		fmt.Fprintf(out, "     Plug the pod's Ethernet port into your network. Waiting up to %s for a DHCP lease...\n", o.ethernetWait)
-		addr, err := env.waitForAddress(device, o.ethernetWait)
+		addr, err := env.waitForAddress(target, o.ethernetWait)
 		if err != nil {
 			return "", fmt.Errorf("no DHCP lease within %s: check the cable and that the network hands out addresses, "+
 				"then run setup again (or use Wi-Fi: `benchpod setup --ssid <ssid>`): %w", o.ethernetWait, err)
@@ -391,13 +433,13 @@ func setupNetwork(env setupEnv, ui *setupUI, o setupOpts, device string) (string
 	if err != nil {
 		return "", err
 	}
-	addr, err := env.setWifi(device, ssid, pw)
+	addr, err := env.setWifi(target, ssid, pw)
 	if err != nil {
 		return "", err
 	}
 	if addr == "" {
 		fmt.Fprintln(out, "     Waiting for the pod to report its Wi-Fi address...")
-		if addr, err = env.waitForAddress(device, 30*time.Second); err != nil {
+		if addr, err = env.waitForAddress(target, 30*time.Second); err != nil {
 			return "", fmt.Errorf("the pod did not get an address on %q: check the password and that the network is 2.4 GHz, "+
 				"then run setup again (`benchpod show-network` shows what it sees): %w", ssid, err)
 		}
@@ -426,7 +468,7 @@ func setupLAVoltage(env setupEnv, ui *setupUI, o setupOpts, target, profileDevic
 	out := ui.out
 	mv := o.laVoltageMV
 	if mv == 0 {
-		cur, err := env.laVoltage(target, 0)
+		cur, has5V, err := env.laVoltage(target, 0)
 		if err != nil {
 			return 0, err
 		}
@@ -443,18 +485,27 @@ func setupLAVoltage(env setupEnv, ui *setupUI, o setupOpts, target, profileDevic
 			if saveErr != nil {
 				warnProfileSave(out, cur, saveErr)
 			}
-			fmt.Fprintln(out, "     Change it with `benchpod la voltage 1.8V|3.3V` if your DUT differs.")
+			values := "1.8V|3.3V"
+			if has5V {
+				values += "|5V"
+			}
+			fmt.Fprintf(out, "     Change it with `benchpod la voltage %s` if your DUT differs.\n", values)
 			return cur, nil
 		}
+		options, mvs := []string{"3.3 V (most boards, including the NUCLEO examples)", "1.8 V"}, []int{3300, 1800}
+		hint := "--la-voltage 3.3V or --la-voltage 1.8V"
+		if has5V {
+			options, mvs = append(options, "5 V (such as a 5 V Arduino)"), append(mvs, 5000)
+			hint = "--la-voltage 3.3V, --la-voltage 1.8V or --la-voltage 5V"
+		}
 		i, err := ui.choose("     Which I/O voltage does your target board (DUT) use? The pod's LA pins, UART and SWD use it.",
-			"the board I/O voltage is not set: pass --la-voltage 3.3V or --la-voltage 1.8V (the DUT's logic level)",
-			[]string{"3.3 V (most boards, including the NUCLEO examples)", "1.8 V"})
+			"the board I/O voltage is not set: pass "+hint+" (the DUT's logic level)", options)
 		if err != nil {
 			return 0, err
 		}
-		mv = []int{3300, 1800}[i]
+		mv = mvs[i]
 	}
-	got, err := env.laVoltage(target, mv)
+	got, _, err := env.laVoltage(target, mv)
 	if err != nil {
 		return 0, err
 	}
@@ -698,13 +749,23 @@ func setupPodFromSerial(sp serialconsole.SerialPod) setupPod {
 	return p
 }
 
-func (e *realSetupEnv) waitForAddress(device string, wait time.Duration) (string, error) {
+func (e *realSetupEnv) waitForAddress(target string, wait time.Duration) (string, error) {
 	deadline := time.Now().Add(wait)
 	for {
-		pods, _, err := serialconsole.ProbeSerial(device, 2*time.Second)
-		if err == nil {
+		var err error
+		if isUSBLinkAddr(target) {
+			// No console here (no access to it, or --connection 10.237.x.y): ask over the USB link.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ip := podIP(ctx, &tcpclient.Client{Addr: target})
+			cancel()
+			if ip != "" {
+				return benchpodconfig.EnsurePort(ip), nil
+			}
+		} else {
+			var pods []serialconsole.SerialPod
+			pods, _, err = serialconsole.ProbeSerial(target, 2*time.Second)
 			for _, sp := range pods {
-				if sp.Device == device && sp.Addressed() {
+				if err == nil && sp.Device == target && sp.Addressed() {
 					return benchpodconfig.EnsurePort(strings.TrimSpace(sp.IP)), nil
 				}
 			}
@@ -719,8 +780,8 @@ func (e *realSetupEnv) waitForAddress(device string, wait time.Duration) (string
 	}
 }
 
-func (e *realSetupEnv) setWifi(device, ssid, password string) (string, error) {
-	ip, err := runSetWifi(e.with(device), ssid, password, false)
+func (e *realSetupEnv) setWifi(target, ssid, password string) (string, error) {
+	ip, err := runSetWifi(e.with(target), ssid, password, false)
 	if err != nil || ip == "" {
 		return "", err
 	}
@@ -729,9 +790,16 @@ func (e *realSetupEnv) setWifi(device, ssid, password string) (string, error) {
 
 func (e *realSetupEnv) readPassword() (string, error) { return resolveWifiPassword("", false) }
 
-func (e *realSetupEnv) laVoltage(target string, mv int) (int, error) {
+func (e *realSetupEnv) answers(addr string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := (&tcpclient.Client{Addr: addr, DialTimeout: 2 * time.Second}).Command(ctx, map[string]any{"cmd": "ping"})
+	return err == nil
+}
+
+func (e *realSetupEnv) laVoltage(target string, mv int) (int, bool, error) {
 	_, rep, err := laVoltageDo(e.with(target), mv, "")
-	return rep.MV, err
+	return rep.MV, rep.VrefOut != nil, err // only a digital v4 reports VREF OUT, which 5 V I/O needs
 }
 
 func (e *realSetupEnv) cloudStatus(addr string) cloudState {
@@ -774,8 +842,13 @@ func (e *realSetupEnv) pair(p setupPod) (string, error) {
 	if p.device != "" {
 		return pairOverConsole(e.g, p.device, p.lanAddr)
 	}
-	if p.addr == "" || isUSBLinkAddr(p.addr) {
+	if p.addr == "" {
 		return "", nil
+	}
+	if isUSBLinkAddr(p.addr) {
+		// Found over its USB network link, its console not seen. The link needs no pairing, but the
+		// Ethernet or Wi-Fi address that setup finds or sets up, and saves, does.
+		return pairAtUSBLink(p.addr, p.lanAddr)
 	}
 	known, required, paired := lanPairing(p.addr)
 	if !known || !required || paired {
