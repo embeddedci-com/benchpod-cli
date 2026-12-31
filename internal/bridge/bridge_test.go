@@ -247,3 +247,66 @@ func TestProbeSkipsDeadAddress(t *testing.T) {
 		t.Skip("something listens on 127.0.0.1:443")
 	}
 }
+
+// asFormat2 is the bundle with a .sig2: the CLI checks the Ed25519 head, the bridge the rest.
+func asFormat2(b []byte) []byte {
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	head := bytes.Clone(b[:128])
+	head[4] = 2
+	copy(head[64:], ed25519.Sign(key, append([]byte(fwsign.Context), head[:64]...)))
+	return append(append(head, make([]byte, fwsign.PQTailLen)...), b[128:]...)
+}
+
+func TestFormat2Update(t *testing.T) {
+	b, k := bundleAsset(t, "0.1.11", fwsign.TargetBridge, 0x10b)
+	b2 := asFormat2(b)
+	if _, _, err := inspect(b2, []fwsign.Key{k}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inspect(append(bytes.Clone(b2[:128]), b[128:]...), []fwsign.Key{k}); err == nil {
+		t.Fatal("accepted a .sig2 without its post-quantum part")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "bridge.bin")
+	seed := filepath.Join(dir, "signing.key")
+	for name, data := range map[string][]byte{file: b[128:], file + ".sig": b[:128],
+		file + ".sig2": b2[:fwsign.Manifest2Len], seed: bytes.Repeat([]byte("0"), 64)} {
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := fwsign.DevKeyPath
+	t.Cleanup(func() { fwsign.DevKeyPath = old })
+	fwsign.DevKeyPath = func() string { return seed }
+	for _, sig2 := range []bool{false, true} {
+		var got []byte
+		slot, hash := "ota_0", hex.EncodeToString(make([]byte, 32))
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" {
+				got, _ = io.ReadAll(r.Body)
+				slot, hash = "ota_1", hex.EncodeToString(bytes.Repeat([]byte{0xab}, 32))
+				return
+			}
+			extra := ""
+			if sig2 {
+				extra = `,"sig2":true`
+			}
+			io.WriteString(w, `{"version":"0.1.10","slot":"`+slot+`","elf_sha256":"`+hash+`","pending":false`+extra+`}`)
+		}))
+		c := Client{base: server.URL + "/v1/", http: server.Client()}
+		_, err := c.Update(context.Background(), file, io.Discard)
+		want := b
+		if sig2 {
+			want = b2
+		}
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("sig2=%t: sent %d bytes, want %d, err %v", sig2, len(got), len(want), err)
+		}
+		if !sig2 { // an older bridge would read the second half as image
+			if _, err := c.Install(context.Background(), b2, []fwsign.Key{k}, io.Discard); err == nil {
+				t.Error("sent a .sig2 to a bridge that does not take one")
+			}
+		}
+		server.Close()
+	}
+}
