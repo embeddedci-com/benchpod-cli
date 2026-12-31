@@ -150,12 +150,18 @@ func TestDescribeSupplies(t *testing.T) {
 	if got, want := describeTargetPower(old), "5 V on, external FAULT"; got != want {
 		t.Errorf("efuse keys: %q, want %q", got, want)
 	}
-	var p targetPower
-	if err := json.Unmarshal([]byte(`{"efuse1":{"enabled":false},"efuse2":{"enabled":false},"supplies":{"5v":{"enabled":false},"external":{"enabled":false},"3v3":{"enabled":true},"1v8":{"enabled":false}}}`), &p); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := describeTargetPower(p), "5 V off, external off, 3.3 V on, 1.8 V off"; got != want {
-		t.Errorf("supplies = %q, want %q", got, want)
+	// Both on is what a pod reports when its active wiring profile enables both.
+	for on1v8, want := range map[string]string{
+		"false": "5 V off, external off, 3.3 V on, 1.8 V off",
+		"true":  "5 V off, external off, 3.3 V on, 1.8 V on",
+	} {
+		var p targetPower
+		if err := json.Unmarshal([]byte(`{"efuse1":{"enabled":false},"efuse2":{"enabled":false},"supplies":{"5v":{"enabled":false},"external":{"enabled":false},"3v3":{"enabled":true},"1v8":{"enabled":`+on1v8+`}}}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got := describeTargetPower(p); got != want {
+			t.Errorf("supplies = %q, want %q", got, want)
+		}
 	}
 }
 
