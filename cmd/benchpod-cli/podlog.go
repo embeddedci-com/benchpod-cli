@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The pod's recent log (firmware after 4.2.9, feature pod_log): about 3 KB in the pod's RAM, read a page
+// The pod's recent log (firmware 4.3.0+, feature pod_log): about 3 KB in the pod's RAM, read a page
 // at a time. T0; an unpaired LAN computer is refused.
 
 const podLogMissing = "this firmware cannot return its log; update the pod's firmware (newer than 4.2.9)"
