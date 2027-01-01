@@ -3541,6 +3541,24 @@ benchpod log-level          # Console log level of the pod at ...: info
 benchpod log-level debug
 ```
 
+### `benchpod log`
+
+Print the pod's recent log (firmware newer than 4.2.9): the last 3 KB or so since it
+started, each line with the pod's uptime in seconds in front. Use it for a support
+question without a serial console. It has IP addresses and the device ID, but never
+Wi-Fi names, passwords, tokens or keys. It works over every connection; over Ethernet
+or Wi-Fi the computer must be paired.
+
+| Flag | Default | Purpose |
+|------|---------|---------|
+| `--previous` | `false` | Print the log of the boot before the pod crashed instead. Empty when there was none. |
+| `--json` | `false` | Print `{"log", "previous"}`: this boot's log and the one before a crash (`""` without). |
+
+```bash
+benchpod log
+benchpod log --previous
+```
+
 ### `benchpod reboot`
 
 A soft reboot (the default) restarts the processor. The DAC and control loop stop,
