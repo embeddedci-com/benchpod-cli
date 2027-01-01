@@ -187,6 +187,9 @@ var codeKinds = map[string]RefusalKind{
 	"BP0123": Refused,        // uart_tx_gap
 	"BP0124": Refused,        // power_external_heat
 	"BP0125": Refused,        // wifi_bridge_no_mode
+	"BP0126": Refused,        // capture_failed
+	"BP0127": Refused,        // self_recovery (in the pod's log only)
+	"BP0128": Refused,        // pod_too_hot
 }
 
 // CodeKind is the kind of a refusal code; ok is false for a code the table does not have.
