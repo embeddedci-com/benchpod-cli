@@ -125,12 +125,19 @@ func newBridgeCmd(g *globalFlags) *cobra.Command {
 						s, err = c.Update(ctx, args[1], cmd.ErrOrStderr())
 					} else {
 						src := releaseBlobSource(tag)
-						sig, e := src.read(ctx, "blob-bridge.bin.sig")
+						now, e := c.Status(ctx)
+						if e != nil {
+							return withPairHint(name, e)
+						}
+						sig, e := src.read(ctx, "blob-bridge.bin"+now.SigExt())
+						if e != nil && now.Sig2 {
+							return fmt.Errorf("this bridge needs the release's post-quantum signature (blob-bridge.bin.sig2): %w", e)
+						}
 						if e != nil {
 							return e
 						}
-						if len(sig) != 128 {
-							return fmt.Errorf("invalid bridge signature size")
+						if _, e = fwsign.Parse(sig); e != nil {
+							return fmt.Errorf("invalid bridge signature: %w", e)
 						}
 						img, e := src.read(ctx, "blob-bridge.bin")
 						if e != nil {

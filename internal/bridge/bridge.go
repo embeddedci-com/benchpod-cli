@@ -32,6 +32,7 @@ type Status struct {
 	Pending  bool   `json:"pending"`
 	Ethernet bool   `json:"ethernet"`
 	Reset    bool   `json:"reset,omitempty"` // the firmware takes a reset (0.1.9 or later)
+	Sig2     bool   `json:"sig2,omitempty"`  // it takes a .sig2, and a release build nothing else (0.1.11 or later)
 	// Firmware 0.1.10 or later:
 	Mode      string `json:"mode,omitempty"`      // "generic": a pod's bridge has no such API
 	Undecided bool   `json:"undecided,omitempty"` // the first cable may still make it a pod's
@@ -167,15 +168,20 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-// A .bpu is the detached signed manifest followed by the exact ESP-IDF binary.
+// A .bpu is the detached signed manifest (.sig, or .sig2 for a bridge with Status.Sig2) followed by the exact ESP-IDF binary.
+// Only the Ed25519 signature is checked here: the bridge checks the post-quantum one of a .sig2.
 // The app descriptor starts at offset 32, with the ELF digest at offset 176.
 // emc names an EMC test build's version ("0.1.8-emc"), "" for normal firmware.
 func inspect(b []byte, keys []fwsign.Key) (hash, emc string, err error) {
-	if len(b) < 128+208 || len(b) > 128+0x2e0000 {
+	n := fwsign.ManifestLen
+	if isFormat2(b) {
+		n = fwsign.Manifest2Len
+	}
+	if len(b) < n+208 || len(b) > n+0x2e0000 {
 		return "", "", errors.New("invalid bridge bundle size")
 	}
-	img := b[128:]
-	result, _, m := fwsign.Verify(b[:128], img, fwsign.TargetBridge, keys)
+	img := b[n:]
+	result, _, m := fwsign.Verify(b[:n], img, fwsign.TargetBridge, keys)
 	if result != fwsign.ResultOK {
 		return "", "", fmt.Errorf("bridge signature check: %s", result)
 	}
@@ -216,13 +222,30 @@ func emcCapable(version string) bool {
 	return v >= 0x108
 }
 
+func isFormat2(b []byte) bool { return len(b) > 5 && b[4] == 2 && b[5] == 0 }
+
+// SigExt is the manifest this bridge installs: ".sig2" from 0.1.11, ".sig" before that.
+func (s Status) SigExt() string {
+	if s.Sig2 {
+		return ".sig2"
+	}
+	return ".sig"
+}
+
 func (c *Client) Update(ctx context.Context, file string, progress io.Writer) (Status, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return Status{}, err
 	}
 	if strings.HasSuffix(file, ".bin") {
-		sig, err := os.ReadFile(file + ".sig")
+		s, err := c.Status(ctx)
+		if err != nil {
+			return s, err
+		}
+		sig, err := os.ReadFile(file + s.SigExt())
+		if s.Sig2 && errors.Is(err, os.ErrNotExist) {
+			sig, err = os.ReadFile(file + ".sig") // a development build of the bridge takes it
+		}
 		if err != nil {
 			return Status{}, err
 		}
@@ -238,6 +261,9 @@ func (c *Client) Install(ctx context.Context, b []byte, keys []fwsign.Key, progr
 	old, err := c.Status(ctx)
 	if err != nil {
 		return old, err
+	}
+	if isFormat2(b) && !old.Sig2 {
+		return old, fmt.Errorf("bridge firmware %s does not take a .sig2: use the image's .sig", old.Version)
 	}
 	if old.Pending {
 		return old, errors.New("previous image is still on trial")
